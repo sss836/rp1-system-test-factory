@@ -194,6 +194,17 @@ def main():
     configure(settings())
     service = approval_service()
     with engine.begin() as conn:
+        # Repair cached states created before model and provenance scoped aggregation.
+        query(
+            conn,
+            """INSERT INTO mfg_outbox(kind,dedupe_key,payload)
+            SELECT 'unit.recompute','eligibility-v2:'||:environment||':'||a.serial_number,
+            jsonb_build_object('sn',a.serial_number)
+            FROM mfg_result_archives a LEFT JOIN mfg_plan_sns p ON p.sn=a.serial_number
+            GROUP BY a.serial_number HAVING bool_or(a.source_kind='simulated') OR count(DISTINCT a.model)>1
+            OR bool_or(p.model<>a.model) ON CONFLICT(dedupe_key) DO NOTHING""",
+            environment=settings().env,
+        )
         for kind in ("review", "release"):
             enqueue(
                 conn,

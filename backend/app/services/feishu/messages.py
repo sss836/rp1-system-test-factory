@@ -78,7 +78,13 @@ def render_card(kind, context):
     return {
         "header": {
             "template": template["color"],
-            "title": {"tag": "plain_text", "content": template["title"]},
+            "title": {
+                "tag": "plain_text",
+                "content": (
+                    "【模拟数据 simulated】" if context.get("source_kind") == "simulated" else ""
+                )
+                + template["title"],
+            },
         },
         "elements": elements,
     }
@@ -99,6 +105,12 @@ def link_for(kind, p):
 
 
 def prepare(conn, event, kind, p):
+    if "source_kind" not in p and p.get("archive_id"):
+        original = one(
+            conn, "SELECT source_kind FROM mfg_result_archives WHERE id=:id", id=p["archive_id"]
+        )
+        if original:
+            p = p | original
     template = TEMPLATES["alert" if kind.startswith("alert.") else kind]
     recipients = {os.getenv("MFG_CHAT_" + group) for group in template["groups"]}
     for chat in recipients:

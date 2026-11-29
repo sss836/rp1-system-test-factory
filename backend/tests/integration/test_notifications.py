@@ -28,7 +28,14 @@ def test_cards_end_to_end_and_no_duplicate_recipient(
     rows = remote[1].get("/_fake/messages").json()["items"]
     assert [x["receive_id"] for x in rows][:1] == ["fake-QA"]
     assert sorted(x["receive_id"] for x in rows[1:]) == ["fake-LINE", "fake-QA"]
-    assert json.loads(rows[0]["content"])["header"]["title"]["content"] == "整机测试待审核"
+    assert (
+        json.loads(rows[0]["content"])["header"]["title"]["content"]
+        == "【模拟数据 simulated】整机测试待审核"
+    )
+    assert all(
+        json.loads(x["content"])["header"]["title"]["content"].startswith("【模拟数据 simulated】")
+        for x in rows[1:]
+    )
     assert "/archives/" + uid in rows[0]["content"]
     with engine.begin() as conn:
         query(
