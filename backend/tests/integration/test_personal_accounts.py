@@ -175,7 +175,14 @@ def test_console_bootstrap_only_once_and_uses_existing_admin(business_app):
         bootstrap(db, "again-local", secret(), name="重复")
     with app.state.engine.begin() as db:
         query(db, "UPDATE mfg_users SET active=false WHERE id=:id", id=existing)
-        with pytest.raises(AppError):
+        with pytest.raises(AppError, match="bootstrap_finished"):
+            bootstrap(db, "new-admin", secret(), name="停用后重复")
+
+
+def test_console_can_bootstrap_first_personal_administrator(business_app):
+    _, app, _ = business_app
+    with app.state.engine.begin() as db:
+        with pytest.raises(AppError, match="admin_required"):
             bootstrap(db, "bad-admin", secret(), existing_user=uuid4())
         result = bootstrap(db, "new-admin", secret(), name="初始管理员")
         row = one(

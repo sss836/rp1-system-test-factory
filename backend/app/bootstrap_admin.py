@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import create_engine
 
 from app.config import settings
+from app.core.audit import audit
 from app.core.errors import AppError
 from app.services.business_db import one, query
 from app.services.personal_accounts import create_account, set_credentials
@@ -15,14 +16,12 @@ from app.services.personal_accounts import create_account, set_credentials
 
 def bootstrap(db, username, password, *, name=None, existing_user=None):
     query(db, "LOCK TABLE mfg_user_roles IN SHARE ROW EXCLUSIVE MODE")
-    if one(
+    if one(db, "SELECT id FROM mfg_audit WHERE action='credentials.bootstrap' LIMIT 1") or one(
         db,
         """SELECT u.id FROM mfg_users u JOIN mfg_user_roles r ON r.user_id=u.id
                JOIN mfg_password_credentials c ON c.user_id=u.id WHERE u.active AND r.role='MFG_ADMIN' LIMIT 1""",
     ):
-        raise AppError(
-            "bootstrap_finished", "已有可用的个人账号管理员，请由管理员分配或重置其他账号", 409
-        )
+        raise AppError("bootstrap_finished", "管理员引导已完成，请通过现有管理员管理账号", 409)
     if existing_user:
         if not one(
             db,
@@ -31,19 +30,22 @@ def bootstrap(db, username, password, *, name=None, existing_user=None):
             id=existing_user,
         ):
             raise AppError("admin_required", "指定用户必须是现有的启用管理员", 409)
-        return set_credentials(
+        result = set_credentials(
             db, existing_user, username, password, None, "后端控制台首次登记管理员"
         )
-    return create_account(
-        db,
-        username=username,
-        password=password,
-        name=name,
-        roles={"MFG_ADMIN"},
-        feishu_id=None,
-        actor=None,
-        reason="后端控制台首次登记管理员",
-    )
+    else:
+        result = create_account(
+            db,
+            username=username,
+            password=password,
+            name=name,
+            roles={"MFG_ADMIN"},
+            feishu_id=None,
+            actor=None,
+            reason="后端控制台首次登记管理员",
+        )
+    audit(db, "credentials.bootstrap", result["id"], detail={"username": result["username"]})
+    return result
 
 
 def main():
