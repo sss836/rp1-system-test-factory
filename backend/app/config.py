@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     accept_simulated: bool = False
     archive_root: Path = Path("/var/lib/rp1-mfg/archive")
     evidence_max_bytes: int = Field(default=4 * 1024**3, gt=0)
+    software_root: Path = Path("/var/lib/rp1-mfg/software")
+    release_public_key_file: Path = Path("/run/secrets/mfg_release_public_key.pem")
+    release_targets: str = "ubuntu 24.04 amd64"
     bootstrap_admins: str = ""
     env: Literal["dev", "test", "prod"] = "dev"
 

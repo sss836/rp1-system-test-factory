@@ -1,13 +1,13 @@
 import json
 import os
 import shutil
-import subprocess
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.services.business_db import enqueue, many, one, query
+from app.services.software import debian_version_compare, valid_version
 
 
 def record(conn, kind, target, summary, now):
@@ -64,14 +64,9 @@ def during_shift(now):
 
 
 def version_too_old(current, minimum):
-    if not current or not minimum:
+    if not minimum:
         return False
-    return (
-        subprocess.run(
-            ["dpkg", "--compare-versions", current, "lt", minimum], capture_output=True, timeout=3
-        ).returncode
-        == 0
-    )
+    return not valid_version(current) or debian_version_compare(current, minimum) < 0
 
 
 def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None):
@@ -85,7 +80,7 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
     if not gate:
         return
     cutoff = timedelta(minutes=int(os.getenv("MFG_STATION_OFFLINE_ALERT_MINUTES", "10")))
-    if min_version is None and one(conn, "SELECT to_regclass('mfg_software_policy') AS id")["id"]:
+    if min_version is None:
         policy = one(
             conn,
             "SELECT min_supported_version FROM mfg_software_policy WHERE product='rp1-monitor-app'",

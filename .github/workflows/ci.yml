@@ -18,6 +18,12 @@ jobs:
         with: {python-version: "3.12"}
       - run: python -m venv .venv && .venv/bin/pip install -e './backend[dev]'
       - run: .venv/bin/pip install "git+https://github.com/sss836/rp1-monitor-app.git@cbe51ad12eca71424a28fd43a20ada4a989e5953"
+      - uses: actions/checkout@v4
+        with:
+          repository: sss836/rp1-monitor-app
+          ref: e75da71b5935df9e2f195aa133c22d56431fee95
+          path: .contract-u4
+          persist-credentials: false
       - run: make lint test
   web:
     runs-on: ubuntu-latest
