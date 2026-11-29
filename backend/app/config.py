@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MFG_")
     database_url: SecretStr
     public_base_url: str
+    auth_proxy_host: str = ""
     session_hours: int = Field(default=12, ge=1)
     feishu_app_id: str = ""
     feishu_app_secret: SecretStr = SecretStr("")

@@ -44,3 +44,11 @@ it("网页没有直接审核或出厂放行的请求路径", () => {
     expect(source, file).not.toMatch(/\/(review|approve|reject|decide|release)(?:["'`?\/]|$)/);
   }
 });
+
+it("HTTP 页面在发送个人凭据前提示使用 HTTPS", async () => {
+  const {sendCredentials} = await import("./api/client");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  expect(() => sendCredentials("/api/v1/auth/login", "POST", {password: crypto.randomUUID()})).toThrow("HTTPS");
+  expect(fetcher).not.toHaveBeenCalled();
+});

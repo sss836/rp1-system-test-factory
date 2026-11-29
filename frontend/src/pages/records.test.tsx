@@ -12,7 +12,7 @@ function open(path:string, replies:Record<string,unknown>, fail=false){
 }
 it.each(["/","/units","/units/S-01","/archives/a","/archives/a/evidence"])("错误包含诊断编号 %s",async path=>{
  open(path,{},true);expect((await screen.findByRole("alert")).textContent).toContain("0101beef");
- expect(screen.queryByRole("link",{name:"角色授权"})).toBeNull();
+ expect(screen.queryByRole("link",{name:"账号与角色"})).toBeNull();
 });
 it("整机列表显示真实来源及最近测试时间",async()=>{
  open("/units",{"/api/v1/units":{items:[{sn:"S-01",model:"24轴",source_kind:"simulated",summary_state:"HAS_FAIL",last_tested_at:"2026-11-30T12:34:56Z"}]}});

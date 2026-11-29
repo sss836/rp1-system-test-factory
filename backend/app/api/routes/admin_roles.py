@@ -28,10 +28,11 @@ def users(request: Request, q: str = Query("", max_length=100), user=admin):
     with request.app.state.engine.connect() as db:
         records = (
             db.execute(
-                text("""SELECT u.id,u.name,u.active,u.feishu_user_id,
+                text("""SELECT u.id,u.name,u.active,u.feishu_user_id,c.username,
             COALESCE(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL),'{}') AS mfg_roles
             FROM mfg_users u LEFT JOIN mfg_user_roles r ON u.id=r.user_id
-            WHERE u.name ILIKE :q OR u.feishu_user_id ILIKE :q GROUP BY u.id ORDER BY u.name LIMIT 500"""),
+            LEFT JOIN mfg_password_credentials c ON c.user_id=u.id
+            WHERE u.name ILIKE :q OR u.feishu_user_id ILIKE :q OR c.username ILIKE :q GROUP BY u.id,c.username ORDER BY u.name LIMIT 500"""),
                 {"q": "%" + q + "%"},
             )
             .mappings()

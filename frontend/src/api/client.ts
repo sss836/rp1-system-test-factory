@@ -50,3 +50,10 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   return body.data as T;
 }
+
+export function sendCredentials<T>(path: string, method: "POST" | "PUT", data: object) {
+  if (location.protocol !== "https:") {
+    throw new ApiError(0, "https_required", "请通过 HTTPS 打开量产平台后再输入账号密码。");
+  }
+  return api<T>(path, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+}

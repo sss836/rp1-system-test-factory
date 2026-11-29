@@ -36,7 +36,7 @@
 - `GET /api/v1/auth/feishu/login?next=/units`：重定向到 `https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id&redirect_uri&state`。
 - `GET /api/v1/auth/feishu/callback?code&state`：飞书回调。校验 state 后签发会话，再重定向到 `next`（只允许站内相对路径）。
 
-### 1.3 上位机：桌面 PKCE（新增）
+### 1.3 旧版上位机桌面 PKCE 兼容入口
 
 ```text
 1) 上位机生成 code_verifier（43–128 字符）和 code_challenge = BASE64URL(SHA256(verifier))，生成 state；
@@ -58,7 +58,8 @@
 
 - `GET /api/v1/auth/me` → `{"data": {"user": User, "expires_at": "..."}}`
 - `POST /api/v1/auth/logout` → 204
-- `POST /api/v1/auth/login`（账号密码登录）：量产系统**不提供**，返回 410 `password_login_disabled`。
+- 新版原生上位机通过内网 HTTPS 调用 `POST /api/v1/auth/login`，JSON 字段为 `username`、`password` 和可选的 `workstation`（上位机编号）。`client` 可取 `desktop`（默认）或 `web`。返回 `{data:{user,expires_at}}`，同时写入相同的 Secure 会话和 CSRF Cookie。失败均返回通用凭据错误，超过尝试次数暂时限制登录。
+- 管理员使用 `POST /api/v1/admin/users` 创建启用的个人身份。字段为 `name`、`username`、`password`、`roles`、`reason` 和可选的真实 `feishu_user_id`。已有用户通过 `PUT /api/v1/admin/users/{id}/credentials` 登记、改名或重置，字段为 `username`、`password`、`reason`。两者均要求管理员会话及 CSRF，成功返回 `{data:{id,username}}`。账号3–64位、支持字母数字及 ._-，统一小写；密码12–128个字符。分配或重置凭据会撤销目标用户现有会话。用户列表可按账号、姓名或飞书用户 ID 查找。
 
 ### 1.5 User 对象
 
@@ -222,7 +223,9 @@ Release 对象：
 | `login_required` | 401 | 会话失效 | 请重新扫码登录 |
 | `csrf_invalid` | 403 | CSRF 校验失败 | 请重新登录 |
 | `forbidden` | 403 | 角色不足 | 当前账号没有此权限 |
-| `password_login_disabled` | 410 | 量产系统不支持账号密码登录 | 请使用飞书扫码 |
+| `invalid_credentials` | 401 | 凭据或登录授权无效 | 核对账号或联系管理员 |
+| `login_rate_limited` | 429 | 登录尝试过于频繁 | 等待十分钟后重试 |
+| `https_required` | 403 | 个人凭据要求 HTTPS | 使用已受信任的内网 HTTPS 地址 |
 | `review_in_feishu_only` | 410 | 审核只能在飞书审批完成 | — |
 | `simulated_not_accepted` | 422 | 正式环境拒绝模拟数据 | 模拟数据不能上传到量产台账 |
 | `upload_version_too_old` | 426 | 上位机版本低于最低版本 | 请先升级上位机 |

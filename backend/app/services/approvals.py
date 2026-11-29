@@ -156,7 +156,7 @@ def submitter(conn, task):
         "SELECT feishu_user_id FROM mfg_users WHERE id=:id AND active",
         id=task["initiator_user_id"],
     )
-    return row and row["feishu_user_id"]
+    return row and (row["feishu_user_id"] or os.getenv("MFG_APPROVAL_INITIATOR_USER_ID"))
 
 
 def supersede(conn, service, archive_id):
@@ -307,6 +307,8 @@ def issue(conn, service, tid):
             else "/units/" + quote(sn, safe="")
         ),
     }
+    if task["kind"] == "review" and not a["feishu_user_id"]:
+        ctx["summary"] = f"平台提交人 {a['submitter']} · " + ctx["summary"]
     if a["source_kind"] == "simulated":
         field = "summary" if task["kind"] == "review" else "basis"
         ctx[field] = "【模拟数据 simulated】" + ctx[field]

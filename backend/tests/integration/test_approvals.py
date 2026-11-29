@@ -543,3 +543,40 @@ def test_review_uses_frozen_rows_and_later_full_submission_replaces_entire_snaps
         ]["items"]
         == []
     )
+
+
+def test_non_feishu_person_submits_and_backend_creates_approval(
+    business_app, sample_export, remote, monkeypatch
+):
+    import json
+    import secrets
+
+    admin, app, login = business_app
+    login("MFG_ADMIN")
+    pw = secrets.token_urlsafe(20)
+    body = {
+        "username": "operator.new",
+        "password": pw,
+        "name": "新测试员",
+        "roles": ["MFG_OPERATOR"],
+        "reason": "测试",
+    }
+    uid = admin.post("/api/v1/admin/users", json=body).json()["data"]["id"]
+    native = TestClient(app, base_url="https://localhost")
+    assert (
+        native.post(
+            "/api/v1/auth/login", json={"username": "operator.new", "password": pw}
+        ).status_code
+        == 200
+    )
+    native.headers["X-CSRF-Token"] = native.cookies["rp1_csrf"]
+    archive = upload(native, sample_export)
+    monkeypatch.setenv("MFG_APPROVAL_INITIATOR_USER_ID", "fixture-approved-proxy")
+    drain(app.state.engine, remote[0])
+    t = task(app.state.engine, "review")
+    assert str(t["initiator_user_id"]) == uid and str(t["archive_id"]) == archive
+    instance = fake_state.instances[t["instance_code"]]
+    assert instance["user_id"] == "fixture-approved-proxy"
+    form = {f["id"]: f["value"] for f in json.loads(instance["form"])}
+    assert "新测试员" in form["widget_summary"]
+    assert native.get(ARCHIVES + "/" + archive).json()["data"]["submitted_by"] == uid

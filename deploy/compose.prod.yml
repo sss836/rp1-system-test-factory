@@ -4,6 +4,7 @@ x-backend: &backend
   restart: unless-stopped
   env_file: ${MFG_ENV_FILE:-./secrets/.env.prod}
   environment:
+    MFG_AUTH_PROXY_HOST: nginx
     MFG_APPROVAL_FORMS_FILE: /etc/rp1-mfg/approval-forms.json
     MFG_BACKUP_STATUS_FILE: /var/lib/rp1-mfg/backup/status.json
     MFG_RELEASE_PUBLIC_KEY_FILE: /etc/rp1-mfg/release-public.pem

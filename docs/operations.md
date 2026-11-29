@@ -25,6 +25,21 @@ source scripts/ops-common.sh
 "${compose[@]}" logs --since 30m api worker feishu-connector nginx backup-scheduler
 ```
 
+## 上位机个人账号
+
+升级到 Alembic `0011` 后，现有管理员可使用原网页会话在人员管理中分配账号、角色及个人密码。给已有人员登记凭据会保留原 UUID、角色及历史提交。新建个人身份时可按需要关联本人真实的飞书 user_id。账号停用或重置密码后，已有会话会被撤销。新版原生上位机直接向量产后端 HTTPS 登录。
+
+首次建设也可在后端控制台运行下列命令。交互终端两次隐藏输入密码，不接受密码命令行参数。已有启用的个人密码管理员后，后续分配或重置通过人员管理完成。
+
+```bash
+source scripts/ops-common.sh
+"${compose[@]}" exec api python -m app.bootstrap_admin --username mfg.admin --name '管理员姓名'
+```
+
+如需给已有管理员登记，使用 `--existing-user 用户UUID` 替代 `--name`。独立部署使用受信任的 HTTPS 反代。Compose 将 `MFG_AUTH_PROXY_HOST` 指向 nginx 服务，通过可信代理地址识别 TLS 和登录来源。
+
+未绑定飞书的测试员也可上传。后端的 `MFG_APPROVAL_INITIATOR_USER_ID` 可配置为租户中获准代发的真实飞书用户 ID，供未绑定人员发起审核；放行继续支持专用 `MFG_RELEASE_INITIATOR_USER_ID`。平台归档、审计和送审摘要保留实际测试员身份。后台飞书服务暂时离线时，登录和已授权的数据提交仍可使用，审批按发件箱流程处理。
+
 ## 飞书应用与审批
 
 1. 在测试租户创建测试自建应用；正式租户使用独立自建应用、凭据、审批定义和群。分别启用网页和机器人。将桌面和移动主页设为各自的量产 HTTPS 首页，OAuth 重定向精确填写同源 /api/v1/auth/feishu/callback；在 H5/JS-SDK 安全设置中添加该 HTTPS 可信域名。按租户指引完成所有权验证。
