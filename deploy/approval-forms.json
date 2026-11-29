@@ -1,0 +1,68 @@
+{
+  "review": {
+    "approval_code_env": "MFG_APPROVAL_CODE_REVIEW",
+    "fields": {
+      "sn": {
+        "widget_id": "widget_sn",
+        "type": "input"
+      },
+      "model": {
+        "widget_id": "widget_model",
+        "type": "input"
+      },
+      "work_order": {
+        "widget_id": "widget_work_order",
+        "type": "input"
+      },
+      "station": {
+        "widget_id": "widget_station",
+        "type": "input"
+      },
+      "archive_no": {
+        "widget_id": "widget_archive_no",
+        "type": "input"
+      },
+      "summary": {
+        "widget_id": "widget_summary",
+        "type": "textarea"
+      },
+      "fail_items": {
+        "widget_id": "widget_fail_items",
+        "type": "textarea"
+      },
+      "versions": {
+        "widget_id": "widget_versions",
+        "type": "input"
+      },
+      "detail_url": {
+        "widget_id": "widget_detail_url",
+        "type": "input"
+      }
+    }
+  },
+  "release": {
+    "approval_code_env": "MFG_APPROVAL_CODE_RELEASE",
+    "fields": {
+      "sn": {
+        "widget_id": "widget_sn",
+        "type": "input"
+      },
+      "model": {
+        "widget_id": "widget_model",
+        "type": "input"
+      },
+      "work_order": {
+        "widget_id": "widget_work_order",
+        "type": "input"
+      },
+      "basis": {
+        "widget_id": "widget_basis",
+        "type": "textarea"
+      },
+      "detail_url": {
+        "widget_id": "widget_detail_url",
+        "type": "input"
+      }
+    }
+  }
+}
