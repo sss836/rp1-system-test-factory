@@ -27,6 +27,8 @@ export type Review = {
   approval_url?: string;
 };
 export type Defect = {
+  cause?: string;
+  row_keys?: string[];
   id: string;
   sn: string;
   state: string;
@@ -40,6 +42,7 @@ export type Defect = {
   source_kind?: string;
 };
 export type Unit = {
+  simulated?: boolean;
   sn: string;
   model: string;
   order_no?: string;

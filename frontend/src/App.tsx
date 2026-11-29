@@ -1,6 +1,13 @@
 import { NavLink, Route, Routes } from "react-router-dom";
 import { Result } from "antd";
 import "./layout.css";
+import {
+  Orders,
+  OrderDetail,
+  Defects,
+  DefectDetail,
+  Stations,
+} from "./pages/Production";
 import Roles from "./pages/Roles";
 import Dashboard from "./pages/Dashboard";
 import { UnitDetail, Units } from "./pages/Units";
@@ -78,6 +85,39 @@ export default function App({
           <Route path="/units/:sn" element={<UnitDetail />} />
           <Route path="/archives/:id" element={<ArchiveDetail />} />
           <Route path="/archives/:id/evidence" element={<Evidence />} />
+          <Route
+            path="/work-orders"
+            element={
+              <Orders
+                canEdit={admin || !!user?.mfg_roles.includes("MFG_PLANNER")}
+              />
+            }
+          />
+          <Route
+            path="/work-orders/:id"
+            element={
+              <OrderDetail
+                canEdit={admin || !!user?.mfg_roles.includes("MFG_PLANNER")}
+              />
+            }
+          />
+          <Route
+            path="/defects"
+            element={
+              <Defects
+                canEdit={admin || !!user?.mfg_roles.includes("MFG_QA")}
+              />
+            }
+          />
+          <Route
+            path="/defects/:id"
+            element={
+              <DefectDetail
+                canEdit={admin || !!user?.mfg_roles.includes("MFG_QA")}
+              />
+            }
+          />
+          <Route path="/stations" element={<Stations />} />
           {admin && (
             <Route
               path="/admin/roles"
@@ -90,7 +130,17 @@ export default function App({
             />
           )}
           {pages
-            .filter(([p]) => !["/", "/units", "/admin/roles"].includes(p))
+            .filter(
+              ([p]) =>
+                ![
+                  "/",
+                  "/units",
+                  "/admin/roles",
+                  "/work-orders",
+                  "/defects",
+                  "/stations",
+                ].includes(p),
+            )
             .map(([p, t]) => (
               <Route
                 path={p}

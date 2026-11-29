@@ -301,3 +301,5 @@ pre {
     font-size: 12px;
   }
 }
+
+.form-stack{display:grid;gap:12px;max-width:580px}.invalid{color:#a72929;font-weight:600}input[type=file]{max-width:100%}
