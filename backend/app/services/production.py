@@ -188,7 +188,8 @@ def recompute(conn, sn):
     robots = {a["robot_id"] for a in archives}
     others = many(
         conn,
-        "SELECT DISTINCT serial_number FROM mfg_result_archives WHERE serial_number<>:sn AND robot_id=ANY(:robots) AND source_kind=:source",
+        """SELECT DISTINCT a.serial_number FROM mfg_result_archives a WHERE a.serial_number<>:sn AND a.robot_id=ANY(:robots) AND a.source_kind=:source
+        AND (:source='real' OR NOT EXISTS (SELECT FROM mfg_result_archives r WHERE r.serial_number=a.serial_number AND r.source_kind='real'))""",
         source=source,
         sn=sn,
         robots=list(robots),
