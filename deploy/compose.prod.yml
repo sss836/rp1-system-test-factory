@@ -1,25 +1,38 @@
 name: rp1-mfg
 x-backend: &backend
-  build: { context: .., dockerfile: backend/Dockerfile }
-  env_file: ../.env
-  volumes: [mfg-archive:/var/lib/rp1-mfg/archive]
+  image: ${MFG_BACKEND_IMAGE:-rp1-mfg-api:local}
+  restart: unless-stopped
+  env_file: ${MFG_ENV_FILE:-./secrets/.env.prod}
+  environment:
+    MFG_APPROVAL_FORMS_FILE: /etc/rp1-mfg/approval-forms.json
+    MFG_BACKUP_STATUS_FILE: /var/lib/rp1-mfg/backup/status.json
+    MFG_RELEASE_PUBLIC_KEY_FILE: /etc/rp1-mfg/release-public.pem
+    MFG_SOFTWARE_ROOT: /var/lib/rp1-mfg/software
+  volumes:
+    - mfg-archive:/var/lib/rp1-mfg/archive
+    - mfg-software:/var/lib/rp1-mfg/software
+    - mfg-backup:/var/lib/rp1-mfg/backup:ro
+    - ./approval-forms.json:/etc/rp1-mfg/approval-forms.json:ro
+    - ${MFG_RELEASE_KEY:-./secrets/release-public.pem}:/etc/rp1-mfg/release-public.pem:ro
   depends_on:
     postgres: {condition: service_healthy}
 services:
   postgres:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: mfg
       POSTGRES_DB: mfg
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
-    volumes: [mfg-pg-data:/var/lib/postgresql/data, mfg-backup:/backup]
+    volumes: [mfg-pg-data:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, pg_isready -U mfg -d mfg]
-      interval: 5s
+      interval: 3s
       timeout: 3s
-      retries: 12
+      retries: 20
   api:
     <<: *backend
+    build: {context: .., dockerfile: backend/Dockerfile}
   worker:
     <<: *backend
     command: [python, -m, app.workers.mfg_worker]
@@ -27,13 +40,43 @@ services:
     <<: *backend
     command: [python, -m, app.services.feishu.connector]
   web:
+    image: ${MFG_WEB_IMAGE:-rp1-mfg-web:local}
     build: {context: .., dockerfile: frontend/Dockerfile}
   nginx:
+    restart: unless-stopped
     image: nginx:alpine
-    ports: ["${MFG_BIND:-127.0.0.1}:${MFG_HTTP_PORT:-80}:80", "${MFG_BIND:-127.0.0.1}:${MFG_HTTPS_PORT:-443}:443"]
-    volumes: [./nginx/mfg.conf:/etc/nginx/conf.d/default.conf:ro, ./secrets/tls:/etc/nginx/tls:ro]
+    ports: ["${MFG_BIND:-127.0.0.1}:${MFG_HTTPS_PORT:-443}:443"]
+    volumes: [./nginx/mfg.conf:/etc/nginx/conf.d/default.conf:ro, "${MFG_TLS_DIR:-./secrets/tls}:/etc/nginx/tls:ro"]
     depends_on: [web, api]
+  backup:
+    profiles: [ops]
+    build: {context: .., dockerfile: deploy/backup/Dockerfile}
+    image: ${MFG_BACKUP_IMAGE:-rp1-mfg-backup:local}
+    environment: &backup_env
+      TZ: ${MFG_BACKUP_TZ:-Asia/Shanghai}
+      PGHOST: postgres
+      PGDATABASE: mfg
+      PGUSER: mfg
+      PGPASSWORD: ${POSTGRES_PASSWORD:?required}
+      MFG_BACKUP_DAYS: ${MFG_BACKUP_DAYS:-30}
+    volumes: [mfg-backup:/backup, mfg-archive:/archive:ro, mfg-software:/software:ro]
+  backup-scheduler:
+    profiles: [production]
+    restart: unless-stopped
+    image: ${MFG_BACKUP_IMAGE:-rp1-mfg-backup:local}
+    environment: *backup_env
+    entrypoint: [crond, -f, -c, /opt/backup/crontabs]
+    depends_on:
+      postgres: {condition: service_healthy}
+    volumes: [mfg-backup:/backup, mfg-archive:/archive:ro, mfg-software:/software:ro]
+  restore:
+    profiles: [restore]
+    image: ${MFG_BACKUP_IMAGE:-rp1-mfg-backup:local}
+    environment: *backup_env
+    volumes: [restore-source:/backup:ro, mfg-archive:/archive, mfg-software:/software]
 volumes:
+  restore-source: {external: true, name: "${MFG_SOURCE_BACKUP_VOLUME:-rp1-mfg_mfg-backup}"}
   mfg-pg-data: {}
   mfg-archive: {}
+  mfg-software: {}
   mfg-backup: {}

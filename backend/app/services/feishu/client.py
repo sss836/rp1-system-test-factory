@@ -6,7 +6,8 @@ from app.core.errors import AppError
 
 
 class FeishuError(AppError):
-    def __init__(self):
+    def __init__(self, response_status=None):
+        self.response_status = response_status
         super().__init__("feishu_unavailable", "飞书请求未完成，请重试", 502)
 
 
@@ -18,12 +19,12 @@ class FeishuClient:
         self._expires = 0
         self._lock = threading.Lock()
 
-    def request(self, method, path, **kwargs):
-        for attempt in range(3):
+    def request(self, method, path, *, retry_attempts=3, **kwargs):
+        for attempt in range(retry_attempts):
             try:
                 res = self.client.request(method, path, **kwargs)
             except httpx.RequestError:
-                if attempt == 2:
+                if attempt + 1 == retry_attempts:
                     raise FeishuError() from None
             else:
                 if res.is_success:
@@ -39,8 +40,8 @@ class FeishuClient:
                         return data
                     raise FeishuError()
                 if res.status_code < 500 and res.status_code != 429:
-                    raise FeishuError()
-            if attempt < 2:
+                    raise FeishuError(res.status_code)
+            if attempt + 1 < retry_attempts:
                 time.sleep(0.1 * 2**attempt)
         raise FeishuError()
 
