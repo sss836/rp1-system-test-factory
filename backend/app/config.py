@@ -1,0 +1,33 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="MFG_")
+    database_url: SecretStr
+    public_base_url: str
+    session_hours: int = Field(default=12, ge=1)
+    feishu_app_id: str = ""
+    feishu_app_secret: SecretStr = SecretStr("")
+    feishu_base_url: str = "https://open.feishu.cn"
+    feishu_accounts_url: str = "https://accounts.feishu.cn"
+    accept_simulated: bool = False
+    archive_root: Path = Path("/var/lib/rp1-mfg/archive")
+    evidence_max_bytes: int = Field(default=4 * 1024**3, gt=0)
+    bootstrap_admins: str = ""
+    env: Literal["dev", "test", "prod"] = "dev"
+
+    @model_validator(mode="after")
+    def production_settings(self):
+        if self.env == "prod" and self.accept_simulated:
+            raise ValueError("生产环境禁止接收模拟数据")
+        return self
+
+
+@lru_cache
+def settings() -> Settings:
+    return Settings()
