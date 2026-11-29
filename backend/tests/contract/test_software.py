@@ -123,6 +123,7 @@ def test_debian_order_against_dpkg(left, right):
     [
         "signature",
         "schema_version",
+        "unsupported_desktop_version",
         "missing_product",
         "metadata",
         "size_bytes",
@@ -141,6 +142,10 @@ def test_invalid_release_keeps_storage_empty(release, business_app, tmp_path, ch
         m[changed] = "bad"
     elif changed == "missing_product":
         del m["product"]
+    elif changed == "unsupported_desktop_version":
+        m["version"] = "3.0~beta1"
+        raw = inert_deb(m["version"])
+        m["sha256"], m["size_bytes"] = digest(raw), len(raw)
     elif changed == "metadata":
         m["product"] = m["package_name"] = "other-package"
     elif changed == "size_bytes":

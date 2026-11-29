@@ -14,7 +14,9 @@ from sqlalchemy.exc import DBAPIError
 PATH = "/api/v1/factory/robot-result-archives"
 
 
-def packed(meta, trace):
+def packed(meta, trace, trace_file=None):
+    if trace_file is None:
+        trace_file = trace
     report = b"%PDF-test-fixture"
     manifest = {
         "schema": "rp1.factory-evidence.v1",
@@ -25,18 +27,29 @@ def packed(meta, trace):
         "created_at": datetime.now(UTC).isoformat(),
         "files": [
             {
+                "path": "trace.json",
+                "kind": "trace",
+                "bytes": len(trace_file),
+                "sha256": digest(trace_file),
+                "source_kind": "simulated",
+            },
+            {
                 "path": "report.pdf",
                 "kind": "report_pdf",
                 "sha256": digest(report),
                 "bytes": len(report),
                 "source_kind": "simulated",
-            }
+            },
         ],
     }
     manifest = json.dumps(manifest).encode()
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as tar:
-        for name, content in (("manifest.json", manifest), ("report.pdf", report)):
+        for name, content in (
+            ("manifest.json", manifest),
+            ("report.pdf", report),
+            ("trace.json", trace_file),
+        ):
             row = tarfile.TarInfo(name)
             row.size = len(content)
             tar.addfile(row, io.BytesIO(content))
@@ -132,6 +145,20 @@ def test_actual_client_export_receipts_presence_and_evidence(
     assert client.put(url + "/content?offset=31", content=data[31:]).is_success
     assert client.post(url + "/complete").json()["data"]["state"] == "READY"
     assert client.get(url + "/files/report.pdf").content == b"%PDF-test-fixture"
+    assert client.get(url + "/files/trace.json").content == trace
+    original_tar = tmp_path / "archive" / "evidence" / (evidence["evidence_id"] + ".tar")
+    original_tar.chmod(0o600)
+    original_tar.write_bytes(data.replace(b"%PDF-test-fixture", b"%PDF-test-changed"))
+    assert (
+        client.get(url + "/files/report.pdf").json()["error"]["code"] == "archive_integrity_error"
+    )
+    mismatch, meta_mismatch = packed(meta, trace, b'{"wrong_revision": true}')
+    wrong = client.post(
+        endpoint + "/evidence", json=meta_mismatch, headers={"Idempotency-Key": "trace-mismatch"}
+    ).json()["data"]
+    wrong_url = "/api/v1/factory/evidence/" + wrong["evidence_id"]
+    assert client.put(wrong_url + "/content?offset=0", content=mismatch).is_success
+    assert client.post(wrong_url + "/complete").status_code == 422
     corrupt = data[:-1] + b"X"
     metadata["bundle_sha256"] = digest(corrupt)
     invalid = client.post(

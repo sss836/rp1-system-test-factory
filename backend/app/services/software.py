@@ -141,6 +141,10 @@ def parse_manifest(raw, signature):
                 raise ValueError("inconsistent signature")
             obj = obj["manifest"]
         manifest = Manifest.model_validate(obj)
+        if manifest.product == "rp1-monitor-app" and not re.fullmatch(
+            r"[0-9]+\.[0-9]+\.[0-9]+\+[0-9]{8}\.[0-9]+", manifest.version
+        ):
+            raise ValueError("incompatible desktop release version")
         if manifest.product != manifest.package_name or not valid_version(manifest.version):
             raise ValueError("invalid package identity")
         sig = base64.b64decode(signature, validate=True)

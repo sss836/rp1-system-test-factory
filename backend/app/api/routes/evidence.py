@@ -1,6 +1,7 @@
 import mimetypes
 import os
 import tarfile
+from contextlib import ExitStack
 from uuid import UUID, uuid4
 
 from app.api.routes.access import Key, Operator, Reader, bounded_body
@@ -9,11 +10,12 @@ from app.core.audit import audit
 from app.core.errors import AppError, error_response, ok
 from app.services import results
 from app.services.archive_files import path_for, sync_directory, verified_file
-from app.services.business_db import idempotent, json_value, need, one, query
+from app.services.business_db import enqueue, idempotent, json_value, need, one, query
 from app.services.evidence import CHUNK, inspect_bundle
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/factory")
@@ -199,13 +201,33 @@ def member(eid: UUID, name: str, request: Request, user: Reader):
     if media not in {"application/pdf", "image/png", "application/json"}:
         media = "application/octet-stream"
 
+    # Validate before sending HTTP headers and stream from that same open file.
+    resources = ExitStack()
+    try:
+        archive = resources.enter_context(
+            verified_file(e["storage_path"], e["bundle_bytes"], e["bundle_sha256"])
+        )
+        tar = resources.enter_context(tarfile.open(fileobj=archive, mode="r:"))
+        file = resources.enter_context(tar.extractfile(name))
+    except (ValueError, OSError, KeyError, tarfile.TarError) as exc:
+        resources.close()
+        with request.app.state.engine.begin() as conn:
+            enqueue(
+                conn,
+                "alert.archive_integrity",
+                "evidence-integrity:" + str(eid),
+                {"archive_id": e["archive_id"], "evidence_id": eid},
+            )
+        raise AppError("archive_integrity_error", "证据原件缺失或哈希不符", 500) from exc
+
     def chunks():
-        with tarfile.open(path_for(e["storage_path"]), "r:") as tar, tar.extractfile(name) as f:
-            while data := f.read(65536):
+        with resources:
+            while data := file.read(65536):
                 yield data
 
     return StreamingResponse(
         chunks(),
+        background=BackgroundTask(resources.close),
         media_type=media,
         headers={
             "Content-Disposition": "inline"

@@ -114,6 +114,9 @@ def inspect_bundle(stream, length, manifest_sha, archive):
             declared = {"manifest.json"}
             if not isinstance(manifest.get("files"), list):
                 raise invalid()
+            traces = [item["sha256"] for item in manifest["files"] if item.get("kind") == "trace"]
+            if traces != [archive["trace_sha256"]]:
+                raise invalid()
             for item in manifest["files"]:
                 name = item["path"]
                 if (
