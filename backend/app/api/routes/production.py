@@ -393,7 +393,15 @@ def unit(sn: str, request: Request, user: Reader):
             WHERE a.serial_number=:sn ORDER BY e.created_at DESC""",
             sn=sn,
         )
-        row.update(defects=[], releases=[], review=None)
+        row["defects"] = many(
+            conn, "SELECT * FROM mfg_defects WHERE sn=:sn ORDER BY created_at DESC", sn=sn
+        )
+        row["releases"] = many(
+            conn, "SELECT * FROM mfg_releases WHERE sn=:sn ORDER BY decided_at DESC", sn=sn
+        )
+        from app.services.approvals import review_details
+
+        row["review"] = review_details(conn, row["archives"][0]["id"]) if row["archives"] else None
         return ok(row)
 
 

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.audit import audit
 from app.core.errors import AppError
+from app.services.approvals import on_archive, review_details
 from app.services.archive_files import publish, verified_file
 from app.services.business_db import enqueue, json_value, lock, many, need, one, query
 from app.services.result_csv import parse_result_csv
@@ -119,6 +120,7 @@ def accept_result(conn, p, raw, user, version):
     for kind in ("approval.review.create", "unit.recompute"):
         enqueue(conn, kind, f"{kind}:{uid}", {"archive_id": uid, "sn": sn})
     audit(conn, "archive.upload", uid, actor=user, detail={"source_id": p.source_id, "sn": sn})
+    on_archive(conn, dict(row) | {"submitted_by": user})
     return row
 
 
@@ -149,10 +151,6 @@ def original(conn, a):
         enqueue(conn, "alert.archive_integrity", f"integrity:{a['id']}", {"archive_id": a["id"]})
         conn.commit()
         raise AppError("archive_integrity_error", "原件缺失或哈希不符", 500) from exc
-
-
-def review_details(conn, archive_id):
-    return None
 
 
 def detail(conn, uid):
