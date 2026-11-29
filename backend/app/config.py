@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     feishu_app_secret: SecretStr = SecretStr("")
     feishu_base_url: str = "https://open.feishu.cn"
     feishu_accounts_url: str = "https://accounts.feishu.cn"
+    feishu_jssdk_url: str = "https://lf-scm-cn.feishucdn.com/lark/op/h5-js-sdk-1.5.48.js"
     accept_simulated: bool = False
     archive_root: Path = Path("/var/lib/rp1-mfg/archive")
     evidence_max_bytes: int = Field(default=4 * 1024**3, gt=0)

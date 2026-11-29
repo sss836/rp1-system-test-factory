@@ -8,23 +8,33 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
+from app.api.routes import admin_roles, auth_feishu
 from app.config import settings
 from app.core.errors import AppError, error_response, ok
 from app.core.logging import configure
+from app.services.feishu.client import FeishuClient
 
 
 @asynccontextmanager
 async def lifespan(app):
     cfg = settings()
     configure(cfg)
-    app.state.engine = create_engine(cfg.database_url.get_secret_value(), pool_pre_ping=True)
+    app.state.engine = create_engine(
+        cfg.database_url.get_secret_value(), pool_pre_ping=True, hide_parameters=True
+    )
+    app.state.feishu = FeishuClient(cfg)
     try:
         yield
     finally:
+        app.state.feishu.client.close()
         app.state.engine.dispose()
 
 
 app = FastAPI(title="RP1 量产测试系统", lifespan=lifespan)
+
+
+app.include_router(auth_feishu.router)
+app.include_router(admin_roles.router)
 
 
 @app.middleware("http")

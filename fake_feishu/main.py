@@ -11,7 +11,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="本地模拟飞书")
-users = {"operator": "张三", "planner": "李四", "qa": "质量王五", "admin": "管理员"}
+users = {
+    "operator": "张三",
+    "planner": "李四",
+    "qa": "质量王五",
+    "admin": "管理员",
+    "guest": "未授权用户",
+}
 codes = {}
 tokens = {}
 
@@ -102,7 +108,7 @@ def user_info(authorization: str = Header("")):
         "code": 0,
         "data": {
             "open_id": "fake_" + item[0],
-            "user_id": item[0],
+            "user_id": None if item[0] == "guest" else item[0],
             "name": users[item[0]],
             "tenant_key": "fake",
         },
