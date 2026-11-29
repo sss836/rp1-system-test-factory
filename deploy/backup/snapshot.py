@@ -80,11 +80,11 @@ def counts(snapshot=None):
 
 
 def archive_refs(snapshot=None):
-    query = """SELECT json_build_array('archive/' || storage_path,sha256) FROM mfg_result_archives
+    query = """SELECT json_build_array('archive/' || storage_path,sha256,size_bytes) FROM mfg_result_archives
       UNION ALL SELECT json_build_array('archive/' || trace_path,trace_sha256) FROM mfg_result_archives WHERE trace_path IS NOT NULL
       UNION ALL SELECT json_build_array('archive/' || storage_path,bundle_sha256) FROM mfg_evidence WHERE state='READY'"""
     if sql("SELECT to_regclass('mfg_software_releases') IS NOT NULL", snapshot) == ["t"]:
-        query += " UNION ALL SELECT json_build_array('software/' || storage_path,sha256) FROM mfg_software_releases"
+        query += " UNION ALL SELECT json_build_array('software/' || storage_path,sha256,size_bytes) FROM mfg_software_releases"
     return [json.loads(row) for row in sql(query, snapshot)]
 
 
@@ -106,10 +106,14 @@ def manifest(directory):
     return result
 
 
-def verify_refs(refs, files):
-    for path, sha in refs:
-        if files.get(str(path)) != sha:
+def verify_refs(refs, files, roots):
+    for path, sha, *byte_count in refs:
+        if path not in files or files[path] != sha:
             raise ValueError("归档数据库哈希与文件清单不符")
+        if byte_count:
+            volume, name = path.split("/", 1)
+            if (roots[volume] / name).stat().st_size != byte_count[0]:
+                raise ValueError("数据库登记长度与文件不符")
 
 
 def complete():
@@ -146,7 +150,7 @@ def backup():
                 check=True,
             )
     entries = manifest(files)
-    verify_refs(refs, entries)
+    verify_refs(refs, entries, {kind: files / kind for kind in FILES})
     meta = {
         "version": 1,
         "backup_id": key,
@@ -166,7 +170,20 @@ def backup():
         (ROOT / "pg" / (old + ".dump")).unlink()
         shutil.rmtree(ROOT / "files" / old)
     if os.getenv("MFG_BACKUP_OFFSITE") == "true":
-        subprocess.run(["rsync", "-aH", "--checksum", "--exclude", "backup.lock", "--exclude", "status.json", "/backup/", "/nas/"], check=True)
+        subprocess.run(
+            [
+                "rsync",
+                "-aH",
+                "--checksum",
+                "--exclude",
+                "backup.lock",
+                "--exclude",
+                "status.json",
+                "/backup/",
+                "/nas/",
+            ],
+            check=True,
+        )
     write_json(
         ROOT / "status.json", {"ok": True, "backup_id": key, "completed_at": meta["completed_at"]}
     )
@@ -207,7 +224,7 @@ def restore(key):
     actual = {f"{k}/{name}": value for k, p in FILES.items() for name, value in manifest(p).items()}
     if counts() != meta["counts"] or actual != meta["file_sha256"]:
         raise ValueError("恢复后的行数或文件哈希不符")
-    verify_refs(archive_refs(), actual)
+    verify_refs(archive_refs(), actual, FILES)
     print(
         json.dumps(
             {

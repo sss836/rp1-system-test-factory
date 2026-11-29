@@ -99,7 +99,10 @@ def test_dry_run_confirm_idempotence_hash_and_source_preservation(
         conn.execute(
             text("""INSERT INTO integration.robot_result_row VALUES(7,1,'PC','fixture-id',3,'SN-001','24轴','SYS','项目','SYS-001','',
           '基础自检','通过',CAST(:cells AS jsonb),:sha,now())"""),
-            dict(cells=json.dumps(cells), sha=digest),
+            dict(
+                cells=json.dumps(cells),
+                sha=hashlib.sha256(json.dumps(cells, ensure_ascii=False).encode()).hexdigest(),
+            ),
         )
         conn.execute(
             text(
@@ -129,6 +132,15 @@ def test_dry_run_confirm_idempotence_hash_and_source_preservation(
     artifact.write_bytes(raw + b"!")
     with pytest.raises(ValueError, match="确认码"):
         migration.run(args)
+    bad_args = SimpleNamespace(**vars(args))
+    bad_args.report = tmp_path / "bad-file.json"
+    bad_args.execute = False
+    bad = migration.run(bad_args)
+    assert bad["hash_mismatches"] == 1
+    bad_args.confirm = bad["report_sha256"]
+    bad_args.execute = True
+    with pytest.raises(ValueError, match="校验错误"):
+        migration.run(bad_args)
     artifact.write_bytes(raw)
     imported = migration.run(args)
     assert (

@@ -50,7 +50,8 @@ def facts(src, a):
     rows = many(
         src,
         """SELECT id,source_id,record_id,version,serial_number,model,suite,level,case_code,
-        original_check_id,test_name,verdict,cell_values,row_sha256,created_at
+        original_check_id,test_name,verdict,cell_values,row_sha256,created_at,
+        encode(sha256(convert_to(cell_values::text,'UTF8')),'hex') AS checked_row_sha256
         FROM integration.robot_result_row WHERE archive_id=:id ORDER BY id""",
         id=a["id"],
     )
@@ -84,7 +85,10 @@ def validate(a, f, raw):
         len(f["rows"]) != len(by_id)
         or a["row_count"] != len(by_id)
         or any(
-            by_id.get(r["record_id"]) != r["cell_values"] or r["suite"] != "SYS" or r["version"] < 1
+            by_id.get(r["record_id"]) != r["cell_values"]
+            or r["row_sha256"] != r["checked_row_sha256"]
+            or r["suite"] != "SYS"
+            or r["version"] < 1
             for r in f["rows"]
         )
         or parsed["columns"] != a["columns"]
