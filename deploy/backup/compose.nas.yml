@@ -1,0 +1,7 @@
+services:
+  backup:
+    environment: {MFG_BACKUP_OFFSITE: "true"}
+    volumes: ["${MFG_BACKUP_NAS_DIR:?required}:/nas"]
+  backup-scheduler:
+    environment: {MFG_BACKUP_OFFSITE: "true"}
+    volumes: ["${MFG_BACKUP_NAS_DIR:?required}:/nas"]

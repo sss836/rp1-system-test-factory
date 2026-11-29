@@ -1,5 +1,6 @@
 include:
-  - compose.prod.yml
+  - path: compose.prod.yml
+    env_file: [../.env, ./dev-compose.env]
 services:
   fake-feishu:
     build: { context: .., dockerfile: backend/Dockerfile }
