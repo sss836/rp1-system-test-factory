@@ -115,7 +115,9 @@ export function Units() {
                       </Link>{" "}
                       <Source
                         kind={
-                          u.includes_simulated ? "simulated" : u.source_kind
+                          u.simulated || u.includes_simulated
+                            ? "simulated"
+                            : u.source_kind
                         }
                       />
                     </>
