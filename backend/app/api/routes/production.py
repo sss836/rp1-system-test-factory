@@ -383,8 +383,20 @@ def unit(sn: str, request: Request, user: Reader):
         ]
         row["archives"] = many(
             conn,
-            """SELECT id,status,source_id,robot_id,source_kind,revision,submitted_at,trace_sha256 FROM mfg_result_archives
-            WHERE serial_number=:sn ORDER BY submitted_at DESC,id DESC""",
+            """WITH reviews AS (
+                SELECT DISTINCT ON (t.archive_id) t.archive_id,t.id,t.state,t.created_at,
+                    d.status,d.approvers,d.comments,d.decided_at,d.applied,d.apply_note,
+                    NULL::text AS approval_url
+                FROM mfg_approval_tasks t LEFT JOIN mfg_approval_decisions d ON d.task_id=t.id
+                WHERE t.sn=:sn AND t.kind='review'
+                ORDER BY t.archive_id,t.created_at DESC,t.id DESC,d.id DESC
+            )
+            SELECT a.id,a.status,a.source_id,a.robot_id,a.source_kind,a.revision,
+                a.submitted_at,a.submitted_by,u.name AS submitter_name,a.trace_sha256,
+                CASE WHEN r.id IS NOT NULL THEN to_jsonb(r)-'archive_id' END AS review
+            FROM mfg_result_archives a JOIN mfg_users u ON u.id=a.submitted_by
+            LEFT JOIN reviews r ON r.archive_id=a.id
+            WHERE a.serial_number=:sn ORDER BY a.submitted_at DESC,a.id DESC""",
             sn=sn,
         )
         row["evidence"] = many(
@@ -394,14 +406,16 @@ def unit(sn: str, request: Request, user: Reader):
             sn=sn,
         )
         row["defects"] = many(
-            conn, "SELECT * FROM mfg_defects WHERE sn=:sn ORDER BY created_at DESC", sn=sn
+            conn,
+            """SELECT d.*,a.source_kind FROM mfg_defects d
+            LEFT JOIN mfg_result_archives a ON a.id=d.archive_id
+            WHERE d.sn=:sn ORDER BY d.created_at DESC""",
+            sn=sn,
         )
         row["releases"] = many(
             conn, "SELECT * FROM mfg_releases WHERE sn=:sn ORDER BY decided_at DESC", sn=sn
         )
-        from app.services.approvals import review_details
-
-        row["review"] = review_details(conn, row["archives"][0]["id"]) if row["archives"] else None
+        row["review"] = row["archives"][0]["review"] if row["archives"] else None
         return ok(row)
 
 

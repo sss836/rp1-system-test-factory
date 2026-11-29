@@ -399,8 +399,8 @@ export function Audit() {
       string,
       string
     >;
-    if (vals.from) vals.from += "T00:00:00+08:00";
-    if (vals.to) vals.to += "T23:59:59.999999+08:00";
+    if (vals.start) vals.start += "T00:00:00+08:00";
+    if (vals.end) vals.end += "T23:59:59.999999+08:00";
     apply(vals);
     setCursor("");
   }
@@ -412,13 +412,13 @@ export function Audit() {
           ["action", "操作"],
           ["actor", "用户 ID"],
           ["target", "目标"],
-          ["from", "开始日期"],
-          ["to", "结束日期"],
+          ["start", "开始日期"],
+          ["end", "结束日期"],
         ].map(([k, label]) => (
           <label key={k}>
             {label}
             <input
-              type={["from", "to"].includes(k) ? "date" : "search"}
+              type={["start", "end"].includes(k) ? "date" : "search"}
               name={k}
             />
           </label>

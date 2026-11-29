@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -31,4 +32,15 @@ it("写请求传递 CSRF 和会话凭据", async () => {
     "test-value",
   );
   expect(fetcher.mock.calls[0][1].credentials).toBe("include");
+});
+
+it("网页没有直接审核或出厂放行的请求路径", () => {
+  const modules = import.meta.glob<string>(
+    ["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}"],
+    { query: "?raw", import: "default", eager: true },
+  );
+  expect(Object.keys(modules)).toContain("./pages/Units.tsx");
+  for (const [file, source] of Object.entries(modules)) {
+    expect(source, file).not.toMatch(/\/(review|approve|reject|decide|release)(?:["'`?\/]|$)/);
+  }
 });

@@ -15,16 +15,18 @@ export type Submission = {
   submitted_at: string;
   revision: number;
   trace_sha256?: string;
-  review?: Review;
+  submitted_by: string;
+  submitter_name?: string;
+  review?: Review | null;
 };
 export type Review = {
-  status?: string;
-  reviewer?: string;
-  reason?: string;
-  comment?: string;
+  status: string | null;
+  state: string;
+  approvers: string[] | null;
+  comments: string[] | null;
+  applied: boolean | null;
   decided_at?: string;
-  url?: string;
-  approval_url?: string;
+  approval_url?: string | null;
 };
 export type Defect = {
   cause?: string;
@@ -57,16 +59,22 @@ export type Unit = {
   projects?: Project[];
   archives?: Submission[];
   defects?: Defect[];
-  releases?: { id: string; status: string; created_at?: string }[];
+  releases?: {
+    id: string;
+    decided_at: string;
+    approvers: string[];
+    basis: { id: string; revision: number }[];
+  }[];
 };
 export type ResultRow = {
-  id: string;
+  id: number;
   level: string;
   verdict: string;
   test_name: string;
   case_code: string;
-  cell_values?: string[];
-  cells?: string[];
+  actual_result: string;
+  record_id: string;
+  cells: string[];
 };
 export type Archive = Submission & {
   serial_number: string;
