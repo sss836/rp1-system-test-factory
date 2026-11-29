@@ -8,6 +8,7 @@ import {
   DefectDetail,
   Stations,
 } from "./pages/Production";
+import { Software, Integrations, Audit } from "./pages/Admin";
 import Roles from "./pages/Roles";
 import Dashboard from "./pages/Dashboard";
 import { UnitDetail, Units } from "./pages/Units";
@@ -129,30 +130,13 @@ export default function App({
               }
             />
           )}
-          {pages
-            .filter(
-              ([p]) =>
-                ![
-                  "/",
-                  "/units",
-                  "/admin/roles",
-                  "/work-orders",
-                  "/defects",
-                  "/stations",
-                ].includes(p),
-            )
-            .map(([p, t]) => (
-              <Route
-                path={p}
-                key={p}
-                element={
-                  <>
-                    <h1>{t}</h1>
-                    <Result title="尚未加载业务数据" />
-                  </>
-                }
-              />
-            ))}
+          {admin && (
+            <>
+              <Route path="/software" element={<Software />} />
+              <Route path="/admin/integration" element={<Integrations />} />
+              <Route path="/admin/audit" element={<Audit />} />
+            </>
+          )}
           <Route
             path="/me"
             element={

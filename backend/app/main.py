@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
-from app.api.routes import admin_roles, auth_feishu
+from app.api.routes import admin_audit, admin_roles, auth_feishu
 from app.config import settings
 from app.core.errors import AppError, error_response, ok
 from app.core.logging import configure
@@ -35,6 +35,7 @@ app = FastAPI(title="RP1 量产测试系统", lifespan=lifespan)
 
 app.include_router(auth_feishu.router)
 app.include_router(admin_roles.router)
+app.include_router(admin_audit.router)
 
 
 @app.middleware("http")
