@@ -41,16 +41,16 @@ def defects(
     args = {}
     for field, val in (("sn", sn), ("state", state), ("owner_dept", owner_dept)):
         if val:
-            parts.append(field + "=:" + field)
+            parts.append("d." + field + "=:" + field)
             args[field] = val
     with request.app.state.engine.connect() as conn:
         return ok(
             {
                 "items": many(
                     conn,
-                    "SELECT * FROM mfg_defects"
+                    "SELECT d.*,a.source_kind FROM mfg_defects d LEFT JOIN mfg_result_archives a ON a.id=d.archive_id"
                     + (" WHERE " + " AND ".join(parts) if parts else "")
-                    + " ORDER BY created_at DESC",
+                    + " ORDER BY d.created_at DESC",
                     **args,
                 )
             }
@@ -60,7 +60,14 @@ def defects(
 @router.get("/defects/{uid}")
 def detail(uid: UUID, request: Request, user: Reader):
     with request.app.state.engine.connect() as conn:
-        row = need(one(conn, "SELECT * FROM mfg_defects WHERE id=:id", id=uid))
+        row = need(
+            one(
+                conn,
+                """SELECT d.*,a.source_kind FROM mfg_defects d
+                LEFT JOIN mfg_result_archives a ON a.id=d.archive_id WHERE d.id=:id""",
+                id=uid,
+            )
+        )
         row["history"] = many(
             conn,
             "SELECT at,actor,change FROM mfg_defect_history WHERE defect_id=:id ORDER BY id",

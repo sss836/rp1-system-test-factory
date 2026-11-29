@@ -2,14 +2,20 @@ import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   Grid,
-  Region,
+  UnitSection,
   Source,
   State,
   StatusTag,
   When,
   useData,
 } from "../components/Data";
-import { queryString, type Unit, type Listing } from "../api/production";
+import {
+  queryString,
+  type Unit,
+  type Listing,
+  type Project,
+  type Archive,
+} from "../api/production";
 
 export function Units() {
   const [params, setParams] = useSearchParams(),
@@ -143,14 +149,21 @@ export function Units() {
                   title: "项目进度",
                   cell: (u) => (
                     <div className="segments">
-                      {Object.entries(u.latest ?? {}).map(([code, p]) => (
-                        <span
-                          key={code}
-                          title={code + " · " + p.verdict}
-                          aria-label={code + " " + p.verdict}
-                          data-verdict={p.verdict}
-                        />
-                      ))}
+                      {Object.entries(u.latest ?? {})
+                        .filter(
+                          ([code]) =>
+                            !(u.model === "24轴" && code === "SYS-013") &&
+                            !(u.model === "28轴" && code === "SYS-011"),
+                        )
+                        .sort(([a], [b]) => a.localeCompare(b))
+                        .map(([code, p]) => (
+                          <span
+                            key={code}
+                            title={code + " · " + p.verdict}
+                            aria-label={code + " " + p.verdict}
+                            data-verdict={p.verdict}
+                          />
+                        ))}
                     </div>
                   ),
                 },
@@ -184,6 +197,45 @@ export function Units() {
     </>
   );
 }
+function Measurements({ project }: { project: Project }) {
+  const [expanded, setExpanded] = useState(false);
+  const q = useData<Archive>(
+    "factory/robot-result-archives/" + project.archive_id,
+    expanded,
+  );
+  return (
+    <div className="measurements">
+      <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        实测摘要与子项
+      </button>
+      {expanded && (
+        <State query={q}>
+          {(archive) => (
+            <>
+              <Source kind={archive.source_kind} required />
+              <Grid
+                rows={archive.rows.filter(
+                  (row) => row.case_code === project.case_code,
+                )}
+                identify={(row) => row.record_id}
+                columns={[
+                  { title: "内容", cell: (row) => row.test_name },
+                  { title: "记录编号", cell: (row) => row.record_id },
+                  { title: "实测", cell: (row) => row.actual_result || "缺失" },
+                  {
+                    title: "结论",
+                    cell: (row) => <StatusTag value={row.verdict} />,
+                  },
+                ]}
+              />
+            </>
+          )}
+        </State>
+      )}
+    </div>
+  );
+}
+
 export function UnitDetail() {
   const { sn = "" } = useParams(),
     q = useData<Unit>("units/" + encodeURIComponent(sn));
@@ -197,6 +249,7 @@ export function UnitDetail() {
             <StatusTag value={u.release_state} />
             <Source
               kind={
+                u.simulated ||
                 u.archives?.some((a) => a.source_kind === "simulated")
                   ? "simulated"
                   : u.source_kind
@@ -204,7 +257,7 @@ export function UnitDetail() {
             />
           </div>
           <p>{[u.model, u.order_no, u.robot_id].filter(Boolean).join(" · ")}</p>
-          <Region name="项目进度">
+          <UnitSection name="项目进度">
             <Grid
               rows={u.projects ?? []}
               identify={(r) => r.case_code}
@@ -218,9 +271,19 @@ export function UnitDetail() {
                   title: "记录",
                   cell: (r) =>
                     r.archive_id ? (
-                      <Link to={"/archives/" + r.archive_id}>
-                        查看实测与子项
-                      </Link>
+                      <>
+                        <Link to={"/archives/" + r.archive_id}>
+                          来源归档 {r.archive_id}
+                        </Link>{" "}
+                        <Source
+                          kind={
+                            u.archives?.find((a) => a.id === r.archive_id)
+                              ?.source_kind
+                          }
+                          required
+                        />
+                        <Measurements project={r} />
+                      </>
                     ) : (
                       "—"
                     ),
@@ -228,8 +291,8 @@ export function UnitDetail() {
                 { title: "测试时间", cell: (r) => <When value={r.ended_at} /> },
               ]}
             />
-          </Region>
-          <Region name="提交历史">
+          </UnitSection>
+          <UnitSection name="提交历史">
             <Grid
               rows={u.archives ?? []}
               identify={(r) => r.id}
@@ -247,24 +310,61 @@ export function UnitDetail() {
                   ),
                 },
                 {
+                  title: "提交人",
+                  cell: (r) => (
+                    <span title={r.submitted_by}>
+                      {r.submitter_name || r.submitted_by || "未知"}
+                    </span>
+                  ),
+                },
+                {
                   title: "审核状态",
                   cell: (r) => <StatusTag value={r.status} />,
+                },
+                {
+                  title: "审批人",
+                  cell: (r) => r.review?.approvers?.join("、") || "—",
+                },
+                {
+                  title: "审批意见",
+                  cell: (r) => (
+                    <>
+                      {r.review?.comments?.join("；") || "—"}{" "}
+                      {r.review?.applied === false && <span>此决定未生效</span>}
+                    </>
+                  ),
+                },
+                {
+                  title: "决定时间",
+                  cell: (r) => <When value={r.review?.decided_at} />,
                 },
                 {
                   title: "归档",
                   cell: (r) => (
                     <>
                       <Link to={"/archives/" + r.id}>归档详情</Link> ·{" "}
+                      <a
+                        download
+                        href={
+                          "/api/v1/factory/robot-result-archives/" +
+                          r.id +
+                          "/file"
+                        }
+                      >
+                        查看原始 CSV
+                      </a>{" "}
+                      ·{" "}
                       <Link to={"/archives/" + r.id + "/evidence"}>
                         查看证据
                       </Link>
+                      <p>在飞书审批中查看</p>
                     </>
                   ),
                 },
               ]}
             />
-          </Region>
-          <Region name="关联不良">
+          </UnitSection>
+          <UnitSection name="关联不良">
             <Grid
               rows={u.defects ?? []}
               identify={(r) => r.id}
@@ -272,23 +372,46 @@ export function UnitDetail() {
                 {
                   title: "现象",
                   cell: (r) => (
-                    <Link to={"/defects/" + r.id}>{r.phenomenon}</Link>
+                    <>
+                      <Link to={"/defects/" + r.id}>{r.phenomenon}</Link>{" "}
+                      <Source kind={r.source_kind} />
+                    </>
                   ),
                 },
                 { title: "状态", cell: (r) => <StatusTag value={r.state} /> },
               ]}
             />
-          </Region>
-          <Region name="放行记录">
+          </UnitSection>
+          <UnitSection name="放行记录">
             <Grid
               rows={u.releases ?? []}
               identify={(r) => r.id}
               columns={[
-                { title: "状态", cell: (r) => <StatusTag value={r.status} /> },
-                { title: "时间", cell: (r) => <When value={r.created_at} /> },
+                {
+                  title: "放行时间",
+                  cell: (r) => <When value={r.decided_at} />,
+                },
+                { title: "审批人", cell: (r) => r.approvers.join("、") || "—" },
+                {
+                  title: "放行依据",
+                  cell: (r) =>
+                    r.basis.map((b) => (
+                      <p key={b.id}>
+                        <Link to={"/archives/" + b.id}>
+                          {b.id} · 修订 {b.revision}
+                        </Link>{" "}
+                        <Source
+                          kind={
+                            u.archives?.find((a) => a.id === b.id)?.source_kind
+                          }
+                          required
+                        />
+                      </p>
+                    )),
+                },
               ]}
             />
-          </Region>
+          </UnitSection>
         </>
       )}
     </State>

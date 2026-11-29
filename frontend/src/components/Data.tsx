@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Empty, Spin, Tag } from "antd";
 import { api } from "../api/client";
@@ -41,7 +41,9 @@ const states: Record<string, string> = {
   OK: "已绑定",
   UNBOUND: "未绑定",
   READY: "证据就绪",
-  UPLOADING: "上传中",
+  RECEIVING: "上传中",
+  VALIDATING: "校验中",
+  PENDING_CREATE: "等待创建",
   DRAFT: "草稿",
   OPEN: "进行中",
   CLOSED: "已关闭",
@@ -66,10 +68,22 @@ export function StatusTag({ value }: { value?: string }) {
       : ["待审核", "待复核", "中断", "放行审批中", "需重新放行"].includes(label)
         ? "orange"
         : "default";
-  return <Tag color={color}>{label}</Tag>;
+  return (
+    <Tag color={color} data-status={value}>
+      {label}
+    </Tag>
+  );
 }
-export function Source({ kind }: { kind?: string }) {
-  return kind === "simulated" ? <Tag color="purple">模拟数据</Tag> : null;
+export function Source({
+  kind,
+  required,
+}: {
+  kind?: string | null;
+  required?: boolean;
+}) {
+  if (kind === "simulated") return <Tag color="purple">模拟数据</Tag>;
+  if (kind === "real") return <Tag>实机来源</Tag>;
+  return required ? <Tag>{kind || "来源未知"}</Tag> : null;
 }
 export function When({ value }: { value?: string | null }) {
   if (!value || Number.isNaN(Date.parse(value))) return <>—</>;
@@ -107,7 +121,9 @@ export function Grid<T>({
           {rows.map((r, i) => (
             <tr key={identify(r, i)}>
               {columns.map((c) => (
-                <td key={c.title}>{c.cell(r)}</td>
+                <td key={c.title} data-label={c.title}>
+                  {c.cell(r)}
+                </td>
               ))}
             </tr>
           ))}
@@ -116,13 +132,31 @@ export function Grid<T>({
     </div>
   );
 }
-export function Region({
-  name,
-  children,
-}: {
-  name: string;
-  children: ReactNode;
-}) {
+const mobileQuery = "(max-width: 767px)";
+function listenToWidth(update: () => void) {
+  const media = window.matchMedia?.(mobileQuery);
+  media?.addEventListener("change", update);
+  return () => media?.removeEventListener("change", update);
+}
+export function useMobile() {
+  return useSyncExternalStore(
+    listenToWidth,
+    () => window.matchMedia?.(mobileQuery)?.matches ?? false,
+  );
+}
+
+type RegionProps = { name: string; children: ReactNode };
+export function UnitSection({ name, children }: RegionProps) {
+  if (useMobile())
+    return (
+      <details className="panel mobile-section">
+        <summary>{name}</summary>
+        {children}
+      </details>
+    );
+  return <Region name={name}>{children}</Region>;
+}
+export function Region({ name, children }: RegionProps) {
   return (
     <section className="panel">
       <h2>{name}</h2>
@@ -136,12 +170,14 @@ export function Chart({
   values,
   line = false,
   horizontal = false,
+  elapsed = false,
 }: {
   title: string;
   labels: string[];
-  values: number[];
+  values: (number | null)[];
   line?: boolean;
   horizontal?: boolean;
+  elapsed?: boolean;
 }) {
   const div = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -150,13 +186,21 @@ export function Chart({
       cleanup: (() => void) | undefined;
     void import("./chartEngine").then(({ mount }) => {
       if (!disposed && div.current)
-        cleanup = mount(div.current, title, labels, values, line, horizontal);
+        cleanup = mount(
+          div.current,
+          title,
+          labels,
+          values,
+          line,
+          horizontal,
+          elapsed,
+        );
     });
     return () => {
       disposed = true;
       cleanup?.();
     };
-  }, [labels, values, title, line, horizontal]);
+  }, [labels, values, title, line, horizontal, elapsed]);
   return (
     <Region name={title}>
       {values.length ? (
@@ -167,7 +211,8 @@ export function Chart({
             <ul>
               {labels.map((v, i) => (
                 <li key={i}>
-                  {v}　{values[i]}
+                  {v}
+                  {elapsed && " 秒"}　{values[i] ?? "缺失"}
                 </li>
               ))}
             </ul>

@@ -7,9 +7,10 @@ export function mount(
   node: HTMLElement,
   title: string,
   labels: string[],
-  values: number[],
+  values: (number | null)[],
   line: boolean,
   horizontal: boolean,
+  elapsed: boolean,
 ) {
   const chart = init(node, undefined, { renderer: "svg" });
   const category = { type: "category", data: labels },
@@ -18,13 +19,19 @@ export function mount(
     animation: false,
     tooltip: { trigger: "axis", renderMode: "richText" },
     grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
-    xAxis: horizontal ? numeric : category,
+    xAxis: elapsed
+      ? { type: "value", min: "dataMin", axisLabel: { formatter: "{value} s" } }
+      : horizontal
+        ? numeric
+        : category,
     yAxis: horizontal ? category : numeric,
     series: [
       {
         name: title,
         type: line ? "line" : "bar",
-        data: values,
+        data: elapsed
+          ? values.map((value, i) => [Number(labels[i]), value])
+          : values,
         itemStyle: { color: "#23608c" },
       },
     ],

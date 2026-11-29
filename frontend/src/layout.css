@@ -303,3 +303,45 @@ pre {
 }
 
 .form-stack{display:grid;gap:12px;max-width:580px}.invalid{color:#a72929;font-weight:600}input[type=file]{max-width:100%}
+
+.segments [data-verdict="中断"] { background: #a16b10; }
+.segments [data-verdict="不适用"] { background: #667583; }
+[data-status="不适用"] { color: #465560; background: #d4dbe0; }
+[data-status="未测试"] { color: #526575; background: #f4f6f8; }
+.table-scroll td:has(.measurements) { white-space: normal; }
+.measurements { margin-top: 5px; max-width: min(80vw, 620px); }
+.measurements td { white-space: normal; }
+.evidence section, .evidence aside, .form-stack { min-width: 0; }
+.evidence section > p, .detail-head, main > p { overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .mobile-section > summary { font-weight: 600; cursor: pointer; }
+  .mobile-section[open] > summary { margin-bottom: 12px; }
+  .mobile-section .table-scroll > table > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .mobile-section .table-scroll > table > tbody > tr {
+    display: block;
+    border-top: 1px solid var(--line);
+    padding: 6px 0;
+  }
+  .mobile-section .table-scroll > table > tbody > tr > td {
+    display: grid;
+    grid-template-columns: 5em minmax(0, 1fr);
+    column-gap: 8px;
+    align-items: baseline;
+    border: 0;
+    padding: 4px 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mobile-section td::before { content: attr(data-label); color: var(--muted); }
+  .mobile-section td > * { grid-column: 2; min-width: 0; }
+  .measurements { max-width: 100%; }
+  header { gap: 8px; z-index: 2; }
+  header span { min-width: 0; overflow-wrap: anywhere; }
+  .filters input, .filters select, .form-field input, .form-field textarea { max-width: 100%; }
+}

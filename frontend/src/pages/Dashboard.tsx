@@ -117,7 +117,7 @@ export default function Dashboard() {
                 title="项目通过率（%）"
                 labels={s.project_pass_rates.map((p) => p.case_code)}
                 values={s.project_pass_rates.map((p) =>
-                  p.total ? Math.round((p.passed / p.total) * 1000) / 10 : 0,
+                  p.total ? Math.round((p.passed / p.total) * 1000) / 10 : null,
                 )}
               />
               <Chart

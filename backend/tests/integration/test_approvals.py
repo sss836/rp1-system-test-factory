@@ -89,13 +89,13 @@ def decide(remote, engine, t, decision, user, comment=""):
 def test_review_release_and_stale_release_basis(business_app, sample_export, remote):
     client, app, login = business_app
     qa = "test-" + login("MFG_QA")
-    login("MFG_OPERATOR")
+    operator = login("MFG_OPERATOR")
     engine = app.state.engine
     uid = upload(client, sample_export)
     drain(engine, remote[0])
     review = task(engine, "review")
     assert review["state"] == "PENDING"
-    decide(remote, engine, review, "approve", qa)
+    decide(remote, engine, review, "approve", qa, "首次审核")
     assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "APPROVED"
     release = task(engine, "release")
     assert release["state"] == "PENDING"
@@ -105,12 +105,20 @@ def test_review_release_and_stale_release_basis(business_app, sample_export, rem
     assert client.get("/api/v1/units/000Syn").json()["data"]["release_state"] == "NEEDS_RERELEASE"
     current = task(engine, "review")
     assert str(current["archive_id"]) == second
-    decide(remote, engine, current, "approve", qa)
+    decide(remote, engine, current, "approve", qa, "复测审核")
     fresh = task(engine, "release")
     assert fresh["id"] != release["id"]
     decide(remote, engine, fresh, "approve", qa)
     unit = client.get("/api/v1/units/000Syn").json()["data"]
     assert unit["release_state"] == "RELEASED" and len(unit["releases"]) == 1
+    assert [a["id"] for a in unit["archives"]] == [second, uid]
+    for a, comment in zip(unit["archives"], ["复测审核", "首次审核"], strict=True):
+        assert a["submitted_by"] == operator and a["submitter_name"] == "测试用户"
+        assert a["review"]["approvers"] == [qa] and a["review"]["comments"] == [comment]
+        assert a["review"]["decided_at"] and a["review"]["applied"]
+    assert unit["review"] == unit["archives"][0]["review"]
+    assert unit["releases"][0]["approvers"] == [qa] and unit["releases"][0]["decided_at"]
+    assert second in {entry["id"] for entry in unit["releases"][0]["basis"]}
     with engine.begin() as conn:
         assert (
             one(conn, "SELECT count(*) AS n FROM mfg_approval_decisions WHERE NOT applied")["n"]
@@ -133,6 +141,8 @@ def test_rejection_defects_roles_and_history(business_app, sample_export, remote
     assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "REJECTED"
     defects = client.get("/api/v1/defects").json()["data"]["items"]
     assert {d["source"] for d in defects} == {"auto_fail", "auto_reject"}
+    assert all(d["source_kind"] == "simulated" for d in defects)
+    assert client.get("/api/v1/defects", params={"sn": "000Syn"}).json()["data"]["items"] == defects
     url = "/api/v1/defects/" + defects[0]["id"]
     assert client.patch(url, json={"state": "OPEN"}).status_code == 403
     login("MFG_QA")
@@ -141,6 +151,7 @@ def test_rejection_defects_roles_and_history(business_app, sample_export, remote
     login("MFG_OPERATOR")
     second = upload(client, sample_export)
     record = client.get(url).json()["data"]
+    assert record["source_kind"] == "simulated"
     assert (
         record["state"] == "OPEN" and record["history"][-1]["change"]["retest_archive_id"] == second
     )

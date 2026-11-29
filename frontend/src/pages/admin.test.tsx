@@ -22,3 +22,14 @@ it("撤销软件必须写明原因",async()=>{
  expect(button.disabled).toBe(true);fireEvent.change(screen.getByLabelText("撤销原因"),{target:{value:"包已替换"}});
  expect(button.disabled).toBe(false);
 });
+it("审计日志按北京日期传入后端 start 与 end", async () => {
+ open("/admin/audit",true,{items:[]});
+ fireEvent.change(await screen.findByLabelText("开始日期"),{target:{value:"2026-11-29"}});
+ fireEvent.change(screen.getByLabelText("结束日期"),{target:{value:"2026-11-30"}});
+ fireEvent.click(screen.getByRole("button",{name:/查\s*询/}));
+ await vi.waitFor(() => {
+   const urls=vi.mocked(fetch).mock.calls.map(([url])=>new URL(String(url),"https://local.test"));
+   expect(urls.some(u=>u.searchParams.get("start")==="2026-11-29T00:00:00+08:00" &&
+     u.searchParams.get("end")==="2026-11-30T23:59:59.999999+08:00")).toBe(true);
+ });
+});

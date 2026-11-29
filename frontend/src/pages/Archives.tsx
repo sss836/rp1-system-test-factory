@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import {
-  Chart,
   Grid,
   Region,
   Source,
@@ -10,7 +9,9 @@ import {
   StatusTag,
   When,
   useData,
+  useMobile,
 } from "../components/Data";
+import { TraceHistory, SegmentStatistics } from "./EvidenceData";
 import type { Archive } from "../api/production";
 
 const columns = [
@@ -47,7 +48,7 @@ export function ArchiveDetail() {
             <Link to={"/units/" + encodeURIComponent(r.serial_number)}>
               {r.serial_number}
             </Link>{" "}
-            · {r.model} · {r.source_id} <Source kind={r.source_kind} />
+            · {r.model} · {r.source_id} <Source kind={r.source_kind} required />
           </p>
           <p>
             <StatusTag value={r.status} /> <When value={r.submitted_at} /> ·{" "}
@@ -56,9 +57,11 @@ export function ArchiveDetail() {
           {r.review && (
             <Region name="审核记录">
               <p>
-                {r.review.reviewer} {r.review.comment || r.review.reason}{" "}
+                审批人 {r.review.approvers?.join("、") || "—"} · 意见{" "}
+                {r.review.comments?.join("；") || "—"}{" "}
                 <When value={r.review.decided_at} />
               </p>
+              {r.review.applied === false && <p>此决定未生效</p>}
               <p>在飞书审批中查看</p>
             </Region>
           )}
@@ -107,7 +110,7 @@ export function ArchiveDetail() {
                 i === 15 ? (
                   <StatusTag value={row.verdict} />
                 ) : (
-                  row.cells?.[i] || "—"
+                  row.cells[i] || "—"
                 ),
             }))}
           />
@@ -135,10 +138,13 @@ const kindNames: Record<string, string> = {
   segment_sqlite: "原始数据",
 };
 function JsonFile({ url, file }: { url: string; file: FileItem }) {
+  const mobile = useMobile();
   const q = useQuery<unknown>({
     queryKey: ["preview", url],
+    enabled: !mobile,
+    retry: false,
     queryFn: async () => {
-      if (file.bytes > 4 * 1024 * 1024)
+      if (file.bytes > 8 * 1024 * 1024)
         throw new Error("文件超过在线预览范围，请下载查看");
       const res = await fetch(url, { credentials: "include" });
       if (!res.ok) {
@@ -152,53 +158,22 @@ function JsonFile({ url, file }: { url: string; file: FileItem }) {
       return res.json();
     },
   });
+  if (mobile) return <p>请在电脑上查看此类证据</p>;
   return (
-    <div className="json-preview">
-      <p className="mobile-note">请在电脑上查看此类证据</p>
-      <div className="desktop-json">
-        <State query={q}>
-          {(v) => {
-            const obj = (v && typeof v === "object" ? v : {}) as Record<
-              string,
-              unknown
-            >;
-            const history = Array.isArray(obj.edit_history)
-              ? obj.edit_history
-              : [];
-            const metrics = Object.entries(obj).filter(
-              (p): p is [string, number] => typeof p[1] === "number",
-            );
-            return (
-              <>
-                {file.kind === "trace" && (
-                  <Grid
-                    rows={history as Record<string, unknown>[]}
-                    identify={(_, i) => String(i)}
-                    columns={[
-                      {
-                        title: "变更记录",
-                        cell: (h) => <pre>{JSON.stringify(h, null, 2)}</pre>,
-                      },
-                    ]}
-                  />
-                )}
-                {file.kind === "segment_key_summary" && metrics.length > 0 && (
-                  <Chart
-                    title="记录中的数值统计"
-                    labels={metrics.map((m) => m[0])}
-                    values={metrics.map((m) => m[1])}
-                  />
-                )}
-                <details open>
-                  <summary>JSON 原文</summary>
-                  <pre>{JSON.stringify(v, null, 2)}</pre>
-                </details>
-              </>
-            );
-          }}
-        </State>
-      </div>
-    </div>
+    <State query={q}>
+      {(v) => (
+        <>
+          {file.kind === "trace" && <TraceHistory value={v} />}
+          {file.kind === "segment_key_summary" && (
+            <SegmentStatistics value={v} />
+          )}
+          <details open={!["trace", "segment_key_summary"].includes(file.kind)}>
+            <summary>JSON 原文</summary>
+            <pre>{JSON.stringify(v, null, 2)}</pre>
+          </details>
+        </>
+      )}
+    </State>
   );
 }
 function Manifest({ eid }: { eid: string }) {
@@ -229,7 +204,7 @@ function Manifest({ eid }: { eid: string }) {
                         aria-pressed={f.path === file.path}
                         onClick={() => select(f.path)}
                       >
-                        {f.path}
+                        {f.path} <Source kind={f.source_kind} />
                       </button>
                     ))}
                 </details>
@@ -238,7 +213,7 @@ function Manifest({ eid }: { eid: string }) {
             <section>
               <p>
                 {file.path} · {file.bytes.toLocaleString()} B　
-                <Source kind={file.source_kind} />{" "}
+                <Source kind={file.source_kind} required />{" "}
                 <a href={url} download>
                   下载
                 </a>
@@ -250,7 +225,10 @@ function Manifest({ eid }: { eid: string }) {
               ) : file.path.toLowerCase().endsWith(".json") ? (
                 <JsonFile url={url} file={file} />
               ) : (
-                <p>下载后查看原始文件</p>
+                <p>
+                  <span className="desktop-json">下载后查看原始文件</span>
+                  <span className="mobile-note">请在电脑上查看此类证据</span>
+                </p>
               )}
             </section>
           </div>

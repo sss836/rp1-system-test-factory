@@ -518,7 +518,8 @@ export function DefectDetail({ canEdit }: { canEdit: boolean }) {
 }
 type Station = {
   source_id: string;
-  station_name?: string;
+  name: string;
+  last_presence?: { source_kind?: string } | null;
   online: boolean;
   last_seen_at?: string;
   software_version?: string;
@@ -537,7 +538,7 @@ export function Stations() {
             rows={v.items}
             identify={(r) => r.source_id}
             columns={[
-              { title: "工位", cell: (r) => r.station_name || r.source_id },
+              { title: "工位", cell: (r) => <>{r.name || r.source_id} <Source kind={r.last_presence?.source_kind} /></> },
               { title: "编号", cell: (r) => r.source_id },
               { title: "连接", cell: (r) => (r.online ? "在线" : "离线") },
               {
