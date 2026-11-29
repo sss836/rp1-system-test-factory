@@ -89,4 +89,20 @@ def statistics(conn, start, end, work_order):
         + " GROUP BY source_id ORDER BY source_id",
         **p,
     )
+    metrics["daily_throughput"] = many(
+        conn,
+        scope
+        + "SELECT (first_tested_at AT TIME ZONE 'Asia/Shanghai')::date AS day,count(*) AS count FROM units WHERE "
+        + period("first_tested_at")
+        + " GROUP BY day ORDER BY day",
+        **p,
+    )
+    metrics["includes_simulated"] = one(
+        conn,
+        scope
+        + "SELECT EXISTS(SELECT FROM archives WHERE source_kind='simulated' AND "
+        + period("submitted_at")
+        + ") AS value",
+        **p,
+    )["value"]
     return metrics

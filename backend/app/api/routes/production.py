@@ -91,6 +91,14 @@ def order_detail(uid: UUID, request: Request, user: Reader):
             "SELECT sn,model,imported_at FROM mfg_plan_sns WHERE work_order_id=:id ORDER BY sn",
             id=uid,
         )
+        order["progress"] = one(
+            conn,
+            """SELECT count(*) AS planned,count(u.sn) AS tested,
+            count(*) FILTER(WHERE u.summary_state='ALL_PASS') AS reviewed,
+            count(*) FILTER(WHERE u.release_state='RELEASED') AS released
+            FROM mfg_plan_sns p LEFT JOIN mfg_units u ON p.sn=u.sn WHERE p.work_order_id=:id""",
+            id=uid,
+        )
         return ok(order)
 
 
@@ -307,9 +315,7 @@ def matching(conn, filters, cursor=None, limit=None):
     if cursor:
         where.append("u.sn>:cursor")
         args["cursor"] = cursor
-    sql = (
-        "SELECT u.*,o.order_no FROM mfg_units u LEFT JOIN mfg_work_orders o ON o.id=u.work_order_id"
-    )
+    sql = "SELECT u.*,o.order_no,EXISTS(SELECT FROM mfg_result_archives a WHERE a.serial_number=u.sn AND a.source_kind='simulated') AS simulated FROM mfg_units u LEFT JOIN mfg_work_orders o ON o.id=u.work_order_id"
     sql += (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY u.sn"
     if limit:
         sql += " LIMIT :limit"
@@ -367,7 +373,7 @@ def unit(sn: str, request: Request, user: Reader):
         row = need(
             one(
                 conn,
-                "SELECT u.*,o.order_no FROM mfg_units u LEFT JOIN mfg_work_orders o ON o.id=u.work_order_id WHERE sn=:sn",
+                "SELECT u.*,o.order_no,EXISTS(SELECT FROM mfg_result_archives a WHERE a.serial_number=u.sn AND a.source_kind='simulated') AS simulated FROM mfg_units u LEFT JOIN mfg_work_orders o ON o.id=u.work_order_id WHERE sn=:sn",
                 sn=sn,
             )
         )

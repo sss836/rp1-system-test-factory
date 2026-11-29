@@ -41,3 +41,11 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def wait_for_shutdown():
+    """Keep the scaffold connector's graceful shutdown until it is configured."""
+    stopped = Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopped.set())
+    stopped.wait()
