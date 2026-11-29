@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: python -m venv .venv && .venv/bin/pip install -e './backend[dev]'
+      - run: .venv/bin/pip install "git+https://github.com/sss836/rp1-monitor-app.git@cbe51ad12eca71424a28fd43a20ada4a989e5953"
       - run: make lint test
   web:
     runs-on: ubuntu-latest

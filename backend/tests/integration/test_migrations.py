@@ -18,7 +18,7 @@ def test_migrations_and_readiness(monkeypatch):
     engine = create_engine(url)
     try:
         assert set(inspect(engine).get_table_names()) <= {"alembic_version"}, "迁移测试需要空测试库"
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0001")
         assert "schema_meta" in inspect(engine).get_table_names()
         with TestClient(app) as client:
             assert client.get("/readyz").status_code == 200

@@ -10,7 +10,10 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
+from fake_feishu.approval import router as approval_router
+
 app = FastAPI(title="本地模拟飞书")
+app.include_router(approval_router)
 users = {
     "operator": "张三",
     "planner": "李四",
