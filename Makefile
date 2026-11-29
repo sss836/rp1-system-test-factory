@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-COMPOSE = docker compose --project-directory deploy --env-file .env -f deploy/compose.yml
+COMPOSE = MFG_ENV_FILE=../.env docker compose --project-directory deploy --env-file .env -f deploy/compose.yml
 PY = $(CURDIR)/.venv/bin
 
 .PHONY: dev-up dev-down test lint migrate fmt frontend-check
