@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
 from app.api.routes import admin_roles, auth_feishu
+from app.api.routes.business import router as business_router
 from app.config import settings
 from app.core.errors import AppError, error_response, ok
 from app.core.logging import configure
@@ -81,3 +82,6 @@ def ready(request: Request):
     except SQLAlchemyError as exc:
         raise AppError("database_unavailable", "数据库暂不可用", 503) from exc
     return ok({"status": "ready"})
+
+
+app.include_router(business_router)
