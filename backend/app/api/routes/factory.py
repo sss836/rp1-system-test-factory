@@ -1,0 +1,266 @@
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from app.api.routes.access import Key, Operator, Reader, bounded_body
+from app.config import settings
+from app.core.audit import audit
+from app.core.errors import AppError, ok
+from app.schemas.factory import FactoryRobotHeartbeat, FactoryRobotUpload
+from app.services import results, software
+from app.services.archive_files import publish
+from app.services.business_db import digest, idempotent, json_value, many, one, query
+from app.services.result_csv import MAX_CSV_BYTES
+from app.services.trace import MAX_TRACE_BYTES, validate_trace
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+router = APIRouter()
+ARCHIVES = "/factory/robot-result-archives"
+
+
+def production_source(kind):
+    if kind == "simulated" and not settings().accept_simulated:
+        raise AppError("simulated_not_accepted", "正式环境拒绝模拟来源", 422)
+
+
+@router.post(ARCHIVES, status_code=201)
+async def upload(
+    request: Request, p: Annotated[FactoryRobotUpload, Query()], user: Operator, key: Key
+):
+    if request.headers.get("content-type", "").partition(";")[0].lower() not in {
+        "text/csv",
+        "application/octet-stream",
+    }:
+        raise AppError("invalid_content_type", "需要 CSV 原件", 415)
+    production_source(p.source_kind)
+    raw = await bounded_body(request, MAX_CSV_BYTES)
+    version = request.headers.get("X-RP1-Client-Version")
+
+    def save():
+        with request.app.state.engine.begin() as conn:
+            software.check_minimum(conn, version)
+
+            def receive():
+                if len(raw) != p.size_bytes or digest(raw) != p.sha256:
+                    raise AppError("factory_result_checksum_mismatch", "原件长度或哈希不符", 422)
+                return results.accept_result(conn, p, raw, user["id"], version)
+
+            return ok(
+                idempotent(
+                    conn, user["id"], key, ["upload", p.model_dump(), digest(raw), version], receive
+                )
+            )
+
+    return await run_in_threadpool(save)
+
+
+@router.post(ARCHIVES + "/{uid}/trace")
+async def trace(uid: UUID, request: Request, user: Operator, key: Key):
+    raw = await bounded_body(request, MAX_TRACE_BYTES)
+    sha = digest(raw)
+
+    def save():
+        with request.app.state.engine.begin() as conn:
+
+            def attach():
+                a = results.archive(conn, uid, for_update=True)
+                results.can_attach(a, user)
+                if a["trace_sha256"] and a["trace_sha256"] != sha:
+                    raise AppError("trace_conflict", "已有不同的追溯清单", 409)
+                if not a["trace_sha256"]:
+                    validate_trace(raw, results.original(conn, a))
+                    path = a["storage_path"] + ".trace.json"
+                    publish(path, raw)
+                    query(
+                        conn,
+                        "UPDATE mfg_result_archives SET trace_path=:path,trace_sha256=:sha WHERE id=:id",
+                        id=uid,
+                        path=path,
+                        sha=sha,
+                    )
+                    audit(conn, "archive.trace", str(uid), actor=user["id"])
+                return {"id": str(uid), "trace_sha256": sha, "formal_statistics_eligible": False}
+
+            return ok(idempotent(conn, user["id"], key, ["trace", uid, sha], attach))
+
+    return await run_in_threadpool(save)
+
+
+@router.get(ARCHIVES)
+def archives(
+    request: Request,
+    user: Reader,
+    serial_number: str | None = None,
+    source_id: str | None = None,
+    status: str | None = None,
+    start: Annotated[datetime | None, Query(alias="from")] = None,
+    end: Annotated[datetime | None, Query(alias="to")] = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+):
+    clauses = []
+    params = {"limit": limit + 1}
+    for column, op, value in (
+        ("serial_number", "=", serial_number),
+        ("source_id", "=", source_id),
+        ("status", "=", status),
+        ("submitted_at", ">=", start),
+        ("submitted_at", "<=", end),
+    ):
+        if value is not None:
+            key = f"v{len(clauses)}"
+            clauses.append(f"{column}{op}:{key}")
+            params[key] = value
+    if cursor:
+        clauses.append(
+            "(submitted_at,id)<(SELECT submitted_at,id FROM mfg_result_archives WHERE id=:cursor)"
+        )
+        params["cursor"] = cursor
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with request.app.state.engine.connect() as conn:
+        items = many(
+            conn,
+            f"SELECT {results.PUBLIC} FROM mfg_result_archives"
+            + where
+            + " ORDER BY submitted_at DESC,id DESC LIMIT :limit",
+            **params,
+        )
+    return ok(
+        {
+            "items": items[:limit],
+            "next_cursor": items[limit - 1]["id"] if len(items) > limit else None,
+        }
+    )
+
+
+@router.get(ARCHIVES + "/{uid}")
+def detail(uid: UUID, request: Request, user: Reader):
+    with request.app.state.engine.connect() as conn:
+        return ok(results.detail(conn, uid))
+
+
+@router.get(ARCHIVES + "/{uid}/file")
+def download(uid: UUID, request: Request, user: Reader):
+    with request.app.state.engine.begin() as conn:
+        data = results.original(conn, results.archive(conn, uid))
+        audit(conn, "archive.download", str(uid), actor=user["id"])
+    return Response(
+        data,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{uid}.csv"'},
+    )
+
+
+@router.post(ARCHIVES + "/{uid}/review")
+def review(uid: UUID, user: Reader):
+    raise AppError("review_in_feishu_only", "请在飞书审批中审核", 410)
+
+
+class NativeRobot(BaseModel):
+    robot_id: str = Field(min_length=1, max_length=128)
+    online: bool
+    model: Literal["24轴", "28轴"] | None = None
+    asset_id: str | int | None = None
+    run: dict | None = None
+
+
+class NativePresence(BaseModel):
+    station_name: str = Field(min_length=1, max_length=128)
+    source_id: str | None = Field(default=None, max_length=100)
+    robots: list[NativeRobot] = Field(max_length=32)
+    software_version: str | None = Field(default=None, max_length=128)
+    workstation_type: str | None = Field(default=None, max_length=64)
+
+
+def presence(conn, source, installation, name, payload, user, version, kind):
+    results.station(conn, source, user["id"])
+    data = json_value(payload)
+    query(
+        conn,
+        """UPDATE mfg_stations SET name=:name,last_seen_at=now(),last_presence=CAST(:data AS jsonb),
+        software_version=coalesce(:version,software_version),workstation_type=coalesce(:kind,workstation_type)
+        WHERE source_id=:source""",
+        name=name,
+        data=data,
+        version=version,
+        kind=kind,
+        source=source,
+    )
+    query(
+        conn,
+        """INSERT INTO mfg_presence VALUES(:id,:source,CAST(:data AS jsonb),now()) ON CONFLICT(installation_id)
+        DO UPDATE SET source_id=excluded.source_id,payload=excluded.payload,received_at=now()""",
+        id=installation,
+        source=source,
+        data=data,
+    )
+    return ok(
+        {
+            "source_id": source,
+            "accepted": len(payload["robots"]),
+            "as_of_at": datetime.now(UTC),
+            "offline_after_seconds": 45,
+        }
+    )
+
+
+@router.put("/whole-machine/presence/{installation_id}")
+def native_presence(installation_id: UUID, p: NativePresence, request: Request, user: Operator):
+    source = p.source_id or getattr(request.state, "workstation", None) or p.station_name
+    with request.app.state.engine.begin() as conn:
+        return presence(
+            conn,
+            source,
+            str(installation_id),
+            p.station_name,
+            p.model_dump(mode="json", exclude_none=True),
+            user,
+            p.software_version,
+            p.workstation_type,
+        )
+
+
+@router.post("/factory/robots/presence")
+def bridge_presence(p: FactoryRobotHeartbeat, request: Request, user: Operator):
+    production_source(p.source_kind)
+    with request.app.state.engine.begin() as conn:
+        return presence(
+            conn,
+            p.source_id,
+            "bridge:" + p.source_id,
+            p.robots[0].station_name if p.robots else p.source_id,
+            p.model_dump(mode="json"),
+            user,
+            p.software_version,
+            p.workstation_type,
+        )
+
+
+@router.get("/factory/stations")
+def stations(request: Request, user: Reader):
+    with request.app.state.engine.connect() as conn:
+        rows = many(
+            conn,
+            """SELECT s.*,coalesce(last_seen_at>=now()-interval '45 seconds',false) AS online,
+            (SELECT count(*) FROM mfg_result_archives a WHERE a.source_id=s.source_id AND
+            a.submitted_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')) AS today_submissions,
+            (SELECT count(*) FROM mfg_result_archives a WHERE a.source_id=s.source_id AND a.status='PENDING') AS pending_reviews
+            FROM mfg_stations s ORDER BY source_id""",
+        )
+        policy = one(
+            conn,
+            "SELECT min_supported_version FROM mfg_software_policy WHERE product='rp1-monitor-app'",
+        )
+        minimum = policy and policy["min_supported_version"]
+        for row in rows:
+            version = row["software_version"]
+            row["below_minimum"] = bool(
+                minimum
+                and (
+                    not software.valid_version(version)
+                    or software.debian_version_compare(version, minimum) < 0
+                )
+            )
+        return ok({"items": rows})

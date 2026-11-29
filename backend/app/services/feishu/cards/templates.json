@@ -1,0 +1,112 @@
+{
+  "card.review_pending": {
+    "title": "整机测试待审核",
+    "color": "blue",
+    "groups": [
+      "QA"
+    ],
+    "button": "查看详情",
+    "fields": {
+      "sn": "SN",
+      "model": "机型",
+      "work_order": "工单",
+      "station": "工位",
+      "submitter": "提交人",
+      "summary": "结论",
+      "fail_items": "不通过项"
+    }
+  },
+  "card.fail_items": {
+    "title": "整机测试出现不通过项",
+    "color": "red",
+    "groups": [
+      "QA"
+    ],
+    "button": "查看详情",
+    "fields": {
+      "sn": "SN",
+      "fail_items": "项目与实测摘要"
+    }
+  },
+  "card.review_rejected": {
+    "title": "整机测试审核已驳回",
+    "color": "orange",
+    "groups": [
+      "LINE"
+    ],
+    "button": "查看详情",
+    "fields": {
+      "sn": "SN",
+      "comments": "审批意见",
+      "approvers": "审批人",
+      "submitter": "提交人"
+    }
+  },
+  "card.released": {
+    "title": "整机已放行",
+    "color": "green",
+    "groups": [
+      "QA",
+      "LINE"
+    ],
+    "button": "查看整机",
+    "fields": {
+      "sn": "SN",
+      "decided_at": "放行时间",
+      "approvers": "审批人"
+    }
+  },
+  "card.station_offline": {
+    "title": "工位离线",
+    "color": "orange",
+    "groups": [
+      "LINE"
+    ],
+    "button": "查看工位",
+    "fields": {
+      "station": "工位",
+      "minutes": "离线分钟"
+    }
+  },
+  "card.station_online": {
+    "title": "工位恢复在线",
+    "color": "green",
+    "groups": [
+      "LINE"
+    ],
+    "button": "查看工位",
+    "fields": {
+      "station": "工位",
+      "minutes": "离线分钟"
+    }
+  },
+  "card.version_too_old": {
+    "title": "工位软件需要更新",
+    "color": "orange",
+    "groups": [
+      "LINE"
+    ],
+    "button": "查看工位",
+    "fields": {
+      "station": "工位",
+      "version": "当前版本",
+      "minimum": "最低版本"
+    }
+  },
+  "alert": {
+    "title": "量产系统告警",
+    "color": "red",
+    "groups": [
+      "ALERT"
+    ],
+    "button": "查看集成状态",
+    "fields": {
+      "type": "类型",
+      "target": "对象",
+      "details": "详情",
+      "first_at": "首次发生",
+      "last_at": "最近发生",
+      "count": "次数"
+    }
+  }
+}

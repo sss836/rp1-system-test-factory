@@ -1,0 +1,10 @@
+include:
+  - path: compose.prod.yml
+    env_file: [../.env, ./dev-compose.env]
+services:
+  fake-feishu:
+    build: { context: .., dockerfile: backend/Dockerfile }
+    env_file: ../.env
+    volumes: [../fake_feishu:/srv/backend/fake_feishu:ro]
+    ports: ["127.0.0.1:${FAKE_PORT:-18181}:8080"]
+    command: [uvicorn, fake_feishu.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log]
