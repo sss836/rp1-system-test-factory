@@ -219,7 +219,11 @@ def integration(request: Request, user: Admin):
         )
         row["recent_errors"] = many(
             conn,
-            "SELECT id,kind,last_error,attempts FROM mfg_outbox WHERE last_error IS NOT NULL ORDER BY id DESC LIMIT 10",
+            "SELECT id,kind,last_error,attempts,failed_at FROM mfg_outbox WHERE last_error IS NOT NULL ORDER BY id DESC LIMIT 10",
+        )
+        row["definitions"] = many(
+            conn,
+            "SELECT name,at,detail FROM mfg_integration_state WHERE name IN ('definition.review','definition.release') ORDER BY name",
         )
         row["approval_tasks"] = many(
             conn,

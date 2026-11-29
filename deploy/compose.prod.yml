@@ -22,6 +22,7 @@ services:
     <<: *backend
   worker:
     <<: *backend
+    volumes: [mfg-archive:/var/lib/rp1-mfg/archive, mfg-backup:/var/lib/rp1-mfg/backup:ro]
     command: [python, -m, app.workers.mfg_worker]
   feishu-connector:
     <<: *backend
