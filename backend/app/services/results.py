@@ -14,11 +14,6 @@ PUBLIC = """id,source_id,robot_id,serial_number,model,source_kind,filename,size_
             submitted_by,submitted_at,reason,status,revision,trace_sha256,client_version,formal_statistics_eligible"""
 
 
-def ensure_upload_version(conn, version):
-    """Optional minimum-version policy, connected by the software release migration."""
-    return None
-
-
 def station(conn, source, actor):
     query(
         conn,

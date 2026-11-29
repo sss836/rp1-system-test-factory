@@ -7,9 +7,9 @@ from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError, ok
 from app.schemas.factory import FactoryRobotHeartbeat, FactoryRobotUpload
-from app.services import results
+from app.services import results, software
 from app.services.archive_files import publish
-from app.services.business_db import digest, idempotent, json_value, many, query
+from app.services.business_db import digest, idempotent, json_value, many, one, query
 from app.services.result_csv import MAX_CSV_BYTES
 from app.services.trace import MAX_TRACE_BYTES, validate_trace
 from fastapi import APIRouter, Query, Request, Response
@@ -40,7 +40,7 @@ async def upload(
 
     def save():
         with request.app.state.engine.begin() as conn:
-            results.ensure_upload_version(conn, version)
+            software.check_minimum(conn, version)
 
             def receive():
                 if len(raw) != p.size_bytes or digest(raw) != p.sha256:
@@ -208,7 +208,7 @@ def presence(conn, source, installation, name, payload, user, version, kind):
 
 @router.put("/whole-machine/presence/{installation_id}")
 def native_presence(installation_id: UUID, p: NativePresence, request: Request, user: Operator):
-    source = p.source_id or user.get("workstation") or p.station_name
+    source = p.source_id or getattr(request.state, "workstation", None) or p.station_name
     with request.app.state.engine.begin() as conn:
         return presence(
             conn,
@@ -241,15 +241,26 @@ def bridge_presence(p: FactoryRobotHeartbeat, request: Request, user: Operator):
 @router.get("/factory/stations")
 def stations(request: Request, user: Reader):
     with request.app.state.engine.connect() as conn:
-        return ok(
-            {
-                "items": many(
-                    conn,
-                    """SELECT s.*,coalesce(last_seen_at>=now()-interval '45 seconds',false) AS online,
+        rows = many(
+            conn,
+            """SELECT s.*,coalesce(last_seen_at>=now()-interval '45 seconds',false) AS online,
             (SELECT count(*) FROM mfg_result_archives a WHERE a.source_id=s.source_id AND
             a.submitted_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')) AS today_submissions,
             (SELECT count(*) FROM mfg_result_archives a WHERE a.source_id=s.source_id AND a.status='PENDING') AS pending_reviews
             FROM mfg_stations s ORDER BY source_id""",
-                )
-            }
         )
+        policy = one(
+            conn,
+            "SELECT min_supported_version FROM mfg_software_policy WHERE product='rp1-monitor-app'",
+        )
+        minimum = policy and policy["min_supported_version"]
+        for row in rows:
+            version = row["software_version"]
+            row["below_minimum"] = bool(
+                minimum
+                and (
+                    not software.valid_version(version)
+                    or software.debian_version_compare(version, minimum) < 0
+                )
+            )
+        return ok({"items": rows})

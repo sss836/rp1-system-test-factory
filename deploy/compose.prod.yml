@@ -20,6 +20,7 @@ services:
       retries: 12
   api:
     <<: *backend
+    volumes: [mfg-archive:/var/lib/rp1-mfg/archive, mfg-software:/var/lib/rp1-mfg/software, ./secrets/ota:/run/secrets:ro]
   worker:
     <<: *backend
     volumes: [mfg-archive:/var/lib/rp1-mfg/archive, mfg-backup:/var/lib/rp1-mfg/backup:ro]
@@ -38,3 +39,4 @@ volumes:
   mfg-pg-data: {}
   mfg-archive: {}
   mfg-backup: {}
+  mfg-software: {}
