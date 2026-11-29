@@ -325,6 +325,11 @@ def test_pending_simulated_release_is_ineligible_in_production(
     release = task(engine, "release")
     form = json.loads(fake_state.instances[release["instance_code"]]["form"])
     assert any(f["id"] == "widget_basis" and "【模拟数据 simulated】" in f["value"] for f in form)
+    with engine.begin() as conn:
+        transaction = conn.begin_nested()
+        query(conn, "UPDATE mfg_units SET latest = latest - 'SYS-001' WHERE sn='000Syn'")
+        assert approvals.basis(conn, "000Syn") is None
+        transaction.rollback()
     production_mode(monkeypatch)
     # The old materialized summary still says ALL_PASS at this point.
     with engine.begin() as conn:

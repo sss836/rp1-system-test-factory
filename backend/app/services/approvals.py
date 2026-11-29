@@ -7,7 +7,7 @@ from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError
 from app.services.business_db import digest, enqueue, json_value, lock, many, need, one, query
-from app.services.production import archive_scope, blocked_in_production
+from app.services.production import CATALOG_ROWS, applicable, archive_scope, blocked_in_production
 
 
 def history(conn, uid, actor, change):
@@ -72,7 +72,7 @@ def on_archive(conn, a):
 def basis(conn, sn):
     unit = one(
         conn,
-        "SELECT summary_state,binding_state,last_tested_at,latest FROM mfg_units WHERE sn=:sn",
+        "SELECT model,summary_state,binding_state,last_tested_at,latest FROM mfg_units WHERE sn=:sn",
         sn=sn,
     )
     if not unit or unit["summary_state"] != "ALL_PASS" or unit["binding_state"] != "OK":
@@ -80,7 +80,7 @@ def basis(conn, sn):
     if one(conn, "SELECT id FROM mfg_defects WHERE sn=:sn AND state<>'CLOSED' LIMIT 1", sn=sn):
         return None
     scoped, model, conflict = archive_scope(conn, sn)
-    if not scoped or conflict:
+    if not scoped or conflict or unit["model"] != model:
         return None
     head = scoped[-1]
     if blocked_in_production(head["source_kind"]):
@@ -88,17 +88,27 @@ def basis(conn, sn):
     if head["submitted_at"] != unit["last_tested_at"] or head["status"] != "APPROVED":
         return None
     # Older rejected attempts are historical once each applicable project has a newer approved pass.
-    applicable = {v["archive_id"] for v in unit["latest"].values() if v["verdict"] == "通过"}
-    applicable.add(str(head["id"]))
+    ids = {str(head["id"])}
+    for project in CATALOG_ROWS:
+        code = project["case_code"]
+        if applicable(code, model):
+            result = unit["latest"].get(code) or {}
+            if (
+                result.get("verdict") != "通过"
+                or result.get("status") != "APPROVED"
+                or not result.get("archive_id")
+            ):
+                return None
+            ids.add(result["archive_id"])
     records = many(
         conn,
         "SELECT id,status,revision FROM mfg_result_archives WHERE serial_number=:sn AND model=:model AND source_kind=:source AND id=ANY(CAST(:ids AS uuid[])) ORDER BY id",
-        ids=list(applicable),
+        ids=list(ids),
         sn=sn,
         model=model,
         source=head["source_kind"],
     )
-    if len(records) != len(applicable) or any(r["status"] != "APPROVED" for r in records):
+    if len(records) != len(ids) or any(r["status"] != "APPROVED" for r in records):
         return None
     return [{"id": str(r["id"]), "revision": r["revision"]} for r in records]
 
