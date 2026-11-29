@@ -8,6 +8,9 @@ export type Project = {
   status?: string;
 };
 export type Submission = {
+  submission_mode?: "full" | "partial";
+  model?: string;
+  robot_id?: string;
   id: string;
   status: string;
   source_id: string;
@@ -67,6 +70,9 @@ export type Unit = {
   }[];
 };
 export type ResultRow = {
+  source_archive_id?: string;
+  submitter_name?: string;
+  submitted_by?: string;
   id: number;
   level: string;
   verdict: string;
@@ -81,6 +87,7 @@ export type Archive = Submission & {
   model: string;
   filename: string;
   rows: ResultRow[];
+  effective_rows?: ResultRow[];
   evidence: {
     id: string;
     state: string;

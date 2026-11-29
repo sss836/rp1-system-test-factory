@@ -192,8 +192,10 @@ def queue_review(conn, service, event):
         return
     current = one(
         conn,
-        "SELECT * FROM mfg_approval_tasks WHERE sn=:sn AND kind='review' AND state IN ('PENDING','PENDING_CREATE')",
-        sn=a["serial_number"],
+        """SELECT t.* FROM mfg_approval_tasks t JOIN mfg_result_archives a ON a.id=t.archive_id
+        WHERE t.sn=:serial_number AND t.kind='review' AND t.state IN ('PENDING','PENDING_CREATE')
+        AND a.robot_id=:robot_id AND a.model=:model AND a.source_kind=:source_kind""",
+        **a,
     )
     if current:
         if str(current["archive_id"]) == str(uid):
@@ -275,12 +277,12 @@ def issue(conn, service, tid):
         raise AppError("approval_initiator_missing", "发起人缺少飞书用户身份", 422)
     failures = many(
         conn,
-        "SELECT row_key,test_name,actual_result FROM mfg_result_rows WHERE archive_id=:id AND level='项目' AND verdict='不通过' ORDER BY id LIMIT 5",
+        "SELECT row_key,test_name,actual_result FROM mfg_effective_result_rows WHERE archive_id=:id AND level='项目' AND verdict='不通过' ORDER BY id LIMIT 5",
         id=a["id"],
     )
     counts = many(
         conn,
-        "SELECT verdict,count(*) AS n FROM mfg_result_rows WHERE archive_id=:id AND level='项目' GROUP BY verdict ORDER BY verdict",
+        "SELECT verdict,count(*) AS n FROM mfg_effective_result_rows WHERE archive_id=:id AND level='项目' GROUP BY verdict ORDER BY verdict",
         id=a["id"],
     )
     ctx = {

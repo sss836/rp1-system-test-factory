@@ -95,28 +95,21 @@ def applicable(code, model):
 
 def compute_unit_summary(rows_by_archive, catalog, model):
     latest = {}
-    ranks = {}
-    pending = False
-    for archive in rows_by_archive:
-        if archive["status"] == "SUPERSEDED":
-            continue
-        pending |= archive["status"] == "PENDING"
-        for row in archive["rows"]:
-            if row["level"] != "项目":
-                continue
-            key = row["case_code"]
-            rank = (
-                row["ended_at"] or archive["submitted_at"],
-                archive["submitted_at"],
-                str(archive["id"]),
-                row.get("id", 0),
-            )
-            if key not in ranks or rank > ranks[key]:
-                ranks[key] = rank
-                latest[key] = {
+    head = max(
+        (a for a in rows_by_archive if a["status"] != "SUPERSEDED"),
+        key=lambda a: (a["submitted_at"], str(a["id"])),
+        default=None,
+    )
+    pending = head is not None and head["status"] == "PENDING"
+    if head is not None:
+        for row in sorted(
+            head["rows"], key=lambda r: (r["ended_at"] or head["submitted_at"], r.get("id", 0))
+        ):
+            if row["level"] == "项目":
+                latest[row["case_code"]] = {
                     "verdict": row["verdict"],
-                    "archive_id": archive["id"],
-                    "status": archive["status"],
+                    "archive_id": head["id"],
+                    "status": head["status"],
                     "ended_at": row["ended_at"],
                 }
     counts = Counter({v: 0 for v in VERDICTS})
@@ -150,7 +143,7 @@ def blocked_in_production(source_kind):
 def archive_scope(conn, sn):
     archives = many(
         conn,
-        """SELECT id,status,revision,submitted_at,submitted_by,robot_id,model,source_kind
+        """SELECT id,status,revision,submitted_at,submitted_by,robot_id,model,source_kind,submission_mode
         FROM mfg_result_archives WHERE serial_number=:sn ORDER BY submitted_at,id""",
         sn=sn,
     )
@@ -174,7 +167,7 @@ def recompute(conn, sn):
     grouped = {a["id"]: [] for a in archives}
     for row in many(
         conn,
-        """SELECT r.id,r.archive_id,r.case_code,r.level,r.verdict,r.ended_at FROM mfg_result_rows r JOIN
+        """SELECT r.id,r.archive_id,r.case_code,r.level,r.verdict,r.ended_at FROM mfg_effective_result_rows r JOIN
         mfg_result_archives a ON a.id=r.archive_id WHERE a.id=ANY(CAST(:ids AS uuid[]))""",
         ids=list(grouped),
     ):
@@ -183,9 +176,13 @@ def recompute(conn, sn):
         a["rows"] = grouped[a["id"]]
     source = archives[0]["source_kind"]
     production_simulation = blocked_in_production(source)
-    eligible = [] if production_simulation else [a for a in archives if a["model"] == model]
-    summary = compute_unit_summary(eligible, CATALOG_ROWS, model)
     robots = {a["robot_id"] for a in archives}
+    eligible = (
+        []
+        if production_simulation or len(robots) > 1
+        else [a for a in archives if a["model"] == model]
+    )
+    summary = compute_unit_summary(eligible, CATALOG_ROWS, model)
     others = many(
         conn,
         """SELECT DISTINCT a.serial_number FROM mfg_result_archives a WHERE a.serial_number<>:sn AND a.robot_id=ANY(:robots) AND a.source_kind=:source

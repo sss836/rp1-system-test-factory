@@ -1,4 +1,5 @@
 FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-arphic-uming && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv/backend
 COPY backend/ ./
 COPY deploy/approval-forms.json /deploy/approval-forms.json

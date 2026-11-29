@@ -174,7 +174,8 @@ def recreate(uid: UUID, request: Request, user: Admin):
             t = need(one(conn, "SELECT * FROM mfg_approval_tasks WHERE id=:id FOR UPDATE", id=uid))
             if t["state"] not in {"CANCELED", "FAILED"} or one(
                 conn,
-                "SELECT id FROM mfg_approval_tasks WHERE sn=:sn AND kind=:kind AND state IN ('PENDING','PENDING_CREATE')",
+                """SELECT id FROM mfg_approval_tasks WHERE sn=:sn AND kind=:kind AND state IN ('PENDING','PENDING_CREATE')
+                AND (kind='release' OR archive_id=:archive_id)""",
                 **t,
             ):
                 raise AppError("invalid_task_state", "审批任务不能重新发起", 409)

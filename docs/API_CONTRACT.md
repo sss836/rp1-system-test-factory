@@ -100,6 +100,10 @@
  "formal_statistics_eligible": false}
 ```
 
+部分项目使用 `POST /api/v1/factory/robot-result-archives/partial?{metadata}`，凭据、幂等键及回执与整份上传相同。上传所选项目的真实 CSV；子项随对应项目上传。相同 SN 只合并同机器人编号、机型及数据来源。服务器为本次飞书审核冻结完整行清单，选中行替换同项目号和原始子项 ID 的行，未上传行保留原始来源、工位及提交人。每次原件与追溯按新归档 ID 保存。完整提交直接成为该范围的当前整机报告，提交顺序在服务器取得样品锁后确定，保留行内原始测量时间。相同 SN 已绑定其他机器人编号时返回 409。同一机器人历史保留的不同机型或来源各有独立审核范围。
+
+详情的 `rows` 是本次原始上传行，部分归档另返回 `effective_rows`（当次审核快照）及逐行 `source_archive_id`、`submitted_by`、`submitter_name`。`GET /api/v1/factory/robot-result-archives/{id}/latest-report.pdf` 下载该机器人编号和 SN、机型、来源当前的整机 PDF。报告列出审核状态、缺少的项目和来源归档。适用版本需先显式迁移到 Alembic 0010。
+
 ### 2.2 上传追溯清单
 
 `POST /api/v1/factory/robot-result-archives/{id}/trace`
@@ -110,7 +114,7 @@
 
 ### 2.3 查询
 
-- `GET /api/v1/factory/robot-result-archives?serial_number=&source_id=&status=&limit=&cursor=` → 列表
+- `GET /api/v1/factory/robot-result-archives?robot_id=&serial_number=&source_id=&status=&limit=&cursor=` → 列表
 - `GET /api/v1/factory/robot-result-archives/{id}` → 详情，含 `status`、`revision`、`review`（审批任务状态、审批人、意见、时间、飞书审批链接）、`rows`
 - `GET /api/v1/factory/robot-result-archives/{id}/file` → 原始 CSV（下载前复核哈希）
 - `POST /api/v1/factory/robot-result-archives/{id}/review` → **固定返回 410** `review_in_feishu_only`（单一入口）

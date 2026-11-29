@@ -23,3 +23,15 @@ it("未上传证据时给出空状态",async()=>{
  open("/archives/a/evidence",{"/api/v1/factory/robot-result-archives/a":{evidence:[]}});
  expect(await screen.findByText("暂无证据包")).toBeTruthy();
 });
+it("部分归档展示审核快照、继承的上传人及整机报告下载",async()=>{
+ const row={cells:Array(17).fill(""),id:1,verdict:"中断",level:"项目",actual_result:"已中断",record_id:"r-1",
+   case_code:"SYS-009",test_name:"站立记录",source_archive_id:"previous",submitter_name:"首位操作员"};
+ open("/archives/current",{"/api/v1/factory/robot-result-archives/current":{
+   id:"current",serial_number:"SN-01",model:"24轴",source_id:"PC",submission_mode:"partial",
+   source_kind:"simulated",rows:[],effective_rows:[row],status:"PENDING"
+ }});
+ const link=await screen.findByRole("link",{name:"下载该样品最新整机报告 PDF"});
+ expect(link.getAttribute("href")).toBe("/api/v1/factory/robot-result-archives/current/latest-report.pdf");
+ expect(screen.getByRole("link",{name:"原始归档"}).getAttribute("href")).toBe("/archives/previous");
+ expect(screen.getByText(/首位操作员/)).toBeTruthy();
+});
