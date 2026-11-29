@@ -1,0 +1,353 @@
+{
+  "card.review_pending": {
+    "header": {
+      "template": "blue",
+      "title": {
+        "tag": "plain_text",
+        "content": "整机测试待审核"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "SN：0001"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "工位：PC-01"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "提交人：测试用户"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "不通过项：长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看详情"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.fail_items": {
+    "header": {
+      "template": "red",
+      "title": {
+        "tag": "plain_text",
+        "content": "整机测试出现不通过项"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "SN：0001"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "项目与实测摘要：长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看详情"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.review_rejected": {
+    "header": {
+      "template": "orange",
+      "title": {
+        "tag": "plain_text",
+        "content": "整机测试审核已驳回"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "SN：0001"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "审批意见：请复测"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "审批人：QA"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "提交人：测试用户"
+        }
+      },
+      {
+        "tag": "markdown",
+        "content": "<at id=\"fake-id\"></at>"
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看详情"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.released": {
+    "header": {
+      "template": "green",
+      "title": {
+        "tag": "plain_text",
+        "content": "整机已放行"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "SN：0001"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "审批人：QA"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看整机"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.station_offline": {
+    "header": {
+      "template": "orange",
+      "title": {
+        "tag": "plain_text",
+        "content": "工位离线"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "工位：PC-01"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "离线分钟：12"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看工位"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.station_online": {
+    "header": {
+      "template": "green",
+      "title": {
+        "tag": "plain_text",
+        "content": "工位恢复在线"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "工位：PC-01"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "离线分钟：12"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看工位"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.version_too_old": {
+    "header": {
+      "template": "orange",
+      "title": {
+        "tag": "plain_text",
+        "content": "工位软件需要更新"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "工位：PC-01"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "当前版本：1.0"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "最低版本：2.0"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看工位"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "alert": {
+    "header": {
+      "template": "red",
+      "title": {
+        "tag": "plain_text",
+        "content": "量产系统告警"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "详情：记录 [路径已隐藏]，token=***"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "次数：2"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看集成状态"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  }
+}
