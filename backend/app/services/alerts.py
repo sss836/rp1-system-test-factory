@@ -89,7 +89,7 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
     if during_shift(now):
         for station in many(
             conn,
-            """SELECT s.source_id,s.software_version,s.last_seen_at,a.offline_since FROM mfg_stations s
+            """SELECT s.source_id,s.software_version,s.last_seen_at,s.last_presence->>'source_kind' AS source_kind,a.offline_since FROM mfg_stations s
                 LEFT JOIN mfg_station_alert_state a USING(source_id) WHERE s.active AND s.last_seen_at IS NOT NULL""",
         ):
             source = station["source_id"]
@@ -103,7 +103,11 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
                     conn,
                     event,
                     f"{event}:{source}:{first.isoformat()}",
-                    {"station": source, "minutes": int((now - first).total_seconds() // 60)},
+                    {
+                        "station": source,
+                        "source_kind": station["source_kind"],
+                        "minutes": int((now - first).total_seconds() // 60),
+                    },
                 )
                 query(
                     conn,
@@ -120,6 +124,7 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
                     f"version:{source}:{day}",
                     {
                         "station": source,
+                        "source_kind": station["source_kind"],
                         "version": station["software_version"],
                         "minimum": min_version,
                     },

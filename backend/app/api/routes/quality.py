@@ -6,6 +6,7 @@ from app.core.audit import audit
 from app.core.errors import AppError, ok
 from app.services.approvals import basis, history
 from app.services.business_db import enqueue, idempotent, lock, many, need, one, query
+from app.services.production import blocked_in_production
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -173,12 +174,14 @@ def recreate(uid: UUID, request: Request, user: Admin):
             if t["kind"] == "review":
                 a = one(
                     conn,
-                    "SELECT status,revision FROM mfg_result_archives WHERE id=:id",
+                    "SELECT status,revision,source_kind FROM mfg_result_archives WHERE id=:id",
                     id=t["archive_id"],
                 )
+                if blocked_in_production(a["source_kind"]):
+                    raise AppError("simulated_in_production", "模拟归档无法发起生产审批", 409)
                 if a["status"] != "PENDING" or a["revision"] != t["archive_revision"]:
                     raise AppError("stale_task", "归档已发生变化", 409)
-            elif basis(conn, t["sn"]) != t["release_basis"]:
+            elif not t["release_basis"] or basis(conn, t["sn"]) != t["release_basis"]:
                 raise AppError("stale_task", "放行依据已发生变化", 409)
             new = uuid4()
             query(

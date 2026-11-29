@@ -8,7 +8,17 @@ from app.api.routes.access import Operator, Planner, Reader
 from app.core.audit import audit
 from app.core.errors import AppError, ok
 from app.services import production as svc
-from app.services.business_db import digest, idempotent, json_value, many, need, one, query
+from app.services.business_db import (
+    digest,
+    enqueue,
+    idempotent,
+    json_value,
+    lock,
+    many,
+    need,
+    one,
+    query,
+)
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -207,6 +217,7 @@ def apply_batch(
                 if order["status"] != "OPEN":
                     raise AppError("work_order_closed", "工单已关闭", 409)
                 for r in sorted((r for r in b["preview"] if r["accepted"]), key=lambda r: r["sn"]):
+                    lock(conn, "sn:" + r["sn"])
                     inserted = one(
                         conn,
                         """INSERT INTO mfg_plan_sns(sn,work_order_id,model,import_batch,imported_by)
@@ -225,6 +236,7 @@ def apply_batch(
                         wo=b["work_order_id"],
                         sn=r["sn"],
                     )
+                    enqueue(conn, "unit.recompute", f"plan:{uid}:{r['sn']}", {"sn": r["sn"]})
             state = "CONFIRMED" if operation == "confirm" else "DISCARDED"
             audit(conn, "sn_import." + operation, str(uid), actor=user["id"])
             return one(

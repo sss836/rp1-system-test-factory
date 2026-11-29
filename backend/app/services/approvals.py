@@ -7,6 +7,7 @@ from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError
 from app.services.business_db import digest, enqueue, json_value, lock, many, need, one, query
+from app.services.production import archive_scope, blocked_in_production
 
 
 def history(conn, uid, actor, change):
@@ -49,7 +50,12 @@ def auto_defect(conn, a, source, comment=""):
                 conn,
                 "card.fail_items",
                 "fail:" + str(a["id"]),
-                {"sn": a["serial_number"], "archive_id": a["id"], "fail_items": rows[:5]},
+                {
+                    "sn": a["serial_number"],
+                    "archive_id": a["id"],
+                    "fail_items": rows[:5],
+                    "source_kind": a["source_kind"],
+                },
             )
 
 
@@ -73,22 +79,26 @@ def basis(conn, sn):
         return None
     if one(conn, "SELECT id FROM mfg_defects WHERE sn=:sn AND state<>'CLOSED' LIMIT 1", sn=sn):
         return None
-    head = one(
-        conn,
-        "SELECT id,submitted_at,status FROM mfg_result_archives WHERE serial_number=:sn ORDER BY submitted_at DESC,id DESC LIMIT 1",
-        sn=sn,
-    )
-    if not head or head["submitted_at"] != unit["last_tested_at"] or head["status"] != "APPROVED":
+    scoped, model, conflict = archive_scope(conn, sn)
+    if not scoped or conflict:
+        return None
+    head = scoped[-1]
+    if blocked_in_production(head["source_kind"]):
+        return None
+    if head["submitted_at"] != unit["last_tested_at"] or head["status"] != "APPROVED":
         return None
     # Older rejected attempts are historical once each applicable project has a newer approved pass.
     applicable = {v["archive_id"] for v in unit["latest"].values() if v["verdict"] == "通过"}
     applicable.add(str(head["id"]))
     records = many(
         conn,
-        "SELECT id,status,revision FROM mfg_result_archives WHERE id=ANY(CAST(:ids AS uuid[])) ORDER BY id",
+        "SELECT id,status,revision FROM mfg_result_archives WHERE serial_number=:sn AND model=:model AND source_kind=:source AND id=ANY(CAST(:ids AS uuid[])) ORDER BY id",
         ids=list(applicable),
+        sn=sn,
+        model=model,
+        source=head["source_kind"],
     )
-    if any(r["status"] != "APPROVED" for r in records):
+    if len(records) != len(applicable) or any(r["status"] != "APPROVED" for r in records):
         return None
     return [{"id": str(r["id"]), "revision": r["revision"]} for r in records]
 
@@ -110,8 +120,8 @@ def after_recompute(conn, sn):
         return
     last = one(
         conn,
-        "SELECT submitted_by FROM mfg_result_archives WHERE serial_number=:sn ORDER BY submitted_at DESC,id DESC LIMIT 1",
-        sn=sn,
+        "SELECT submitted_by FROM mfg_result_archives WHERE id=ANY(CAST(:ids AS uuid[])) ORDER BY submitted_at DESC,id DESC LIMIT 1",
+        ids=[f["id"] for f in facts],
     )
     uid = uuid4()
     row = one(
@@ -145,9 +155,12 @@ def supersede(conn, service, archive_id):
         "SELECT * FROM mfg_approval_tasks WHERE archive_id=:id AND state IN ('PENDING','PENDING_CREATE') FOR UPDATE",
         id=archive_id,
     )
+    archive = need(
+        one(conn, "SELECT source_kind FROM mfg_result_archives WHERE id=:id", id=archive_id)
+    )
     for t in tasks:
         error = None
-        if t["instance_code"]:
+        if t["instance_code"] and not blocked_in_production(archive["source_kind"]):
             try:
                 service.cancel_instance(t, submitter(conn, t))
             except AppError:
@@ -165,7 +178,7 @@ def queue_review(conn, service, event):
     a = need(one(conn, "SELECT * FROM mfg_result_archives WHERE id=:id", id=uid))
     lock(conn, "sn:" + a["serial_number"])
     a = need(one(conn, "SELECT * FROM mfg_result_archives WHERE id=:id", id=uid))
-    if a["status"] != "PENDING":
+    if a["status"] != "PENDING" or blocked_in_production(a["source_kind"]):
         return
     current = one(
         conn,
@@ -207,22 +220,49 @@ def take_slot(conn, name, maximum):
 
 
 def issue(conn, service, tid):
+    identity = need(one(conn, "SELECT sn FROM mfg_approval_tasks WHERE id=:id", id=tid))
+    lock(conn, "sn:" + identity["sn"])
     task = need(one(conn, "SELECT * FROM mfg_approval_tasks WHERE id=:id FOR UPDATE", id=tid))
     if task["state"] != "PENDING_CREATE":
         return
-    initiator = submitter(conn, task)
-    if not initiator:
-        raise AppError("approval_initiator_missing", "发起人缺少飞书用户身份", 422)
     sn = task["sn"]
+    ids = (
+        [entry["id"] for entry in task["release_basis"] or []]
+        if task["kind"] == "release"
+        else [str(task["archive_id"])]
+    )
     a = one(
         conn,
         """SELECT a.*,u.name AS submitter,u.feishu_user_id,o.order_no FROM mfg_result_archives a
         JOIN mfg_users u ON u.id=a.submitted_by LEFT JOIN mfg_plan_sns p ON p.sn=a.serial_number
         LEFT JOIN mfg_work_orders o ON o.id=p.work_order_id WHERE a.serial_number=:sn AND
-        (CAST(:id AS uuid) IS NULL OR a.id=:id) ORDER BY a.submitted_at DESC LIMIT 1""",
+        a.id=ANY(CAST(:ids AS uuid[])) ORDER BY a.submitted_at DESC,a.id DESC LIMIT 1""",
         sn=sn,
-        id=task["archive_id"],
+        ids=ids,
     )
+    stale = not a or blocked_in_production(a["source_kind"])
+    if task["kind"] == "release":
+        stale |= not task["release_basis"] or basis(conn, sn) != task["release_basis"]
+    elif a:
+        stale |= a["status"] != "PENDING" or a["revision"] != task["archive_revision"]
+    if stale:
+        query(
+            conn,
+            "UPDATE mfg_approval_tasks SET state='SUPERSEDED',last_error='approval_basis_ineligible',updated_at=now() WHERE id=:id",
+            id=tid,
+        )
+        if task["kind"] == "release":
+            query(
+                conn,
+                "UPDATE mfg_units SET release_state='NEEDS_RERELEASE' WHERE sn=:sn AND release_state='RELEASE_PENDING'",
+                sn=sn,
+            )
+            enqueue(conn, "unit.recompute", "ineligible:" + str(tid), {"sn": sn})
+        audit(conn, "approval.ineligible", str(tid), detail={"kind": task["kind"]})
+        return
+    initiator = submitter(conn, task)
+    if not initiator:
+        raise AppError("approval_initiator_missing", "发起人缺少飞书用户身份", 422)
     failures = many(
         conn,
         "SELECT row_key,test_name,actual_result FROM mfg_result_rows WHERE archive_id=:id AND level='项目' AND verdict='不通过' ORDER BY id LIMIT 5",
@@ -234,6 +274,7 @@ def issue(conn, service, tid):
         id=a["id"],
     )
     ctx = {
+        "source_kind": a["source_kind"],
         "sn": sn,
         "model": a["model"],
         "work_order": a["order_no"],
@@ -254,6 +295,9 @@ def issue(conn, service, tid):
             else "/units/" + quote(sn, safe="")
         ),
     }
+    if a["source_kind"] == "simulated":
+        field = "summary" if task["kind"] == "review" else "basis"
+        ctx[field] = "【模拟数据 simulated】" + ctx[field]
     take_slot(conn, "approval_create", 90)
     instance = service.create_instance(task["kind"], initiator, ctx, tid)
     query(
@@ -347,9 +391,11 @@ def apply(conn, service, instance):
                 id=t["archive_id"],
             )
         )
-        if a["revision"] != t["archive_revision"] or a["status"] != "PENDING":
+        if blocked_in_production(a["source_kind"]):
+            why = why or "simulated_in_production"
+        elif a["revision"] != t["archive_revision"] or a["status"] != "PENDING":
             why = why or "archive_revision_changed"
-    elif not canceled and basis(conn, t["sn"]) != t["release_basis"]:
+    elif not t["release_basis"] or basis(conn, t["sn"]) != t["release_basis"]:
         why = why or "release_basis_changed"
     when = decided_time(detail)
     query(
@@ -365,7 +411,20 @@ def apply(conn, service, instance):
         applied=why is None,
         why=why,
     )
+    release_ids = [entry["id"] for entry in t["release_basis"] or []]
+    simulated = (
+        a["source_kind"] == "simulated"
+        if a
+        else bool(
+            one(
+                conn,
+                "SELECT 1 AS simulated FROM mfg_result_archives WHERE id=ANY(CAST(:ids AS uuid[])) AND source_kind='simulated' LIMIT 1",
+                ids=release_ids,
+            )
+        )
+    )
     ctx = {
+        "source_kind": "simulated" if simulated else "real",
         "sn": t["sn"],
         "archive_id": t["archive_id"],
         "approvers": approvers,

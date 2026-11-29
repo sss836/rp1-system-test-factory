@@ -232,3 +232,188 @@ def test_approval_write_routes_are_limited_to_feishu_handoff():
         ("/api/v1/factory/robot-result-archives/{uid}/review", "post"),
         ("/api/v1/admin/approval-tasks/{uid}/recreate", "post"),
     }
+
+
+def production_mode(monkeypatch):
+    monkeypatch.setenv("MFG_ENV", "prod")
+    monkeypatch.setenv("MFG_ACCEPT_SIMULATED", "false")
+    settings.cache_clear()
+
+
+def test_simulated_history_queue_issue_and_late_review(
+    business_app, sample_export, remote, monkeypatch
+):
+    from app.services import approvals
+    from app.services.feishu.messages import render_card
+
+    client, app, login = business_app
+    qa = "test-" + login("MFG_QA")
+    login("MFG_OPERATOR")
+    uid = upload(client, sample_export)
+    engine = app.state.engine
+    with engine.begin() as conn:
+        production_mode(monkeypatch)
+        event = {"payload": {"archive_id": uid}}
+        approvals.queue_review(conn, remote[0], event)
+        assert not one(conn, "SELECT id FROM mfg_approval_tasks")
+        monkeypatch.setenv("MFG_ENV", "test")
+        settings.cache_clear()
+        approvals.queue_review(conn, remote[0], event)
+        original = one(conn, "SELECT * FROM mfg_approval_tasks")
+        production_mode(monkeypatch)
+        approvals.issue(conn, remote[0], original["id"])
+        assert one(conn, "SELECT state FROM mfg_approval_tasks")["state"] == "SUPERSEDED"
+        assert not fake_state.instances
+
+    monkeypatch.setenv("MFG_ENV", "test")
+    monkeypatch.setenv("MFG_ACCEPT_SIMULATED", "true")
+    settings.cache_clear()
+    uid = upload(client, sample_export)
+    drain(engine, remote[0])
+    review = task(engine, "review")
+    import json
+
+    form = json.loads(fake_state.instances[review["instance_code"]]["form"])
+    assert any(f["value"].startswith("【模拟数据 simulated】") for f in form)
+    with engine.connect() as conn:
+        payload = one(conn, "SELECT payload FROM mfg_outbox WHERE kind='card.review_pending'")[
+            "payload"
+        ]
+        assert render_card("card.review_pending", payload)["header"]["title"]["content"].startswith(
+            "【模拟数据"
+        )
+    production_mode(monkeypatch)
+    decide(remote, engine, review, "approve", qa)
+    with engine.connect() as conn:
+        assert (
+            one(conn, "SELECT status FROM mfg_result_archives WHERE id=:id", id=uid)["status"]
+            == "PENDING"
+        )
+        assert one(
+            conn,
+            "SELECT applied,apply_note FROM mfg_approval_decisions WHERE task_id=:id",
+            id=review["id"],
+        ) == {"applied": False, "apply_note": "simulated_in_production"}
+        assert approvals.basis(conn, "000Syn") is None
+
+
+def test_pending_simulated_release_is_ineligible_in_production(
+    business_app, sample_export, remote, monkeypatch
+):
+    import json
+
+    from app.services import approvals
+
+    client, app, login = business_app
+    qa = "test-" + login("MFG_QA")
+    login("MFG_OPERATOR")
+    engine = app.state.engine
+    upload(client, sample_export)
+    drain(engine, remote[0])
+    decide(remote, engine, task(engine, "review"), "approve", qa)
+    release = task(engine, "release")
+    form = json.loads(fake_state.instances[release["instance_code"]]["form"])
+    assert any(f["id"] == "widget_basis" and "【模拟数据 simulated】" in f["value"] for f in form)
+    production_mode(monkeypatch)
+    # The old materialized summary still says ALL_PASS at this point.
+    with engine.begin() as conn:
+        assert approvals.basis(conn, "000Syn") is None
+    decide(remote, engine, release, "approve", qa)
+    with engine.connect() as conn:
+        assert not one(conn, "SELECT id FROM mfg_releases")
+        assert (
+            one(
+                conn,
+                "SELECT applied FROM mfg_approval_decisions WHERE task_id=:id",
+                id=release["id"],
+            )["applied"]
+            is False
+        )
+        unit = one(conn, "SELECT summary_state,release_state FROM mfg_units WHERE sn='000Syn'")
+        assert unit["summary_state"] == "TESTING" and unit["release_state"] != "RELEASED"
+
+
+def test_plan_model_and_source_never_borrow_passing_projects(business_app, sample_export, remote):
+    from app.services import approvals
+    from app.services.production import recompute
+    from app.services.result_csv import FIELDS, SYS_NAMES
+
+    client, app, login = business_app
+    qa = "test-" + login("MFG_QA")
+    login("MFG_OPERATOR")
+    engine = app.state.engine
+    upload(client, sample_export)
+    drain(engine, remote[0])
+    decide(remote, engine, task(engine, "review"), "approve", qa)
+    old = task(engine, "release")
+    sn = "000Syn"
+    # Synthetic fixture for the real-source branch of the protocol, sent only to the in-process test app.
+    meta = sample_export[0] | {"source_kind": "real", "reason": "隔离测试夹具"}
+
+    def one_project(model):
+        buf = io.StringIO(newline="")
+        csv.writer(buf).writerows(
+            [
+                FIELDS,
+                [
+                    uuid4().hex,
+                    "PC-01",
+                    sn,
+                    model,
+                    "SYS",
+                    "工厂",
+                    "项目",
+                    "SYS-001",
+                    "",
+                    SYS_NAMES["SYS-001"],
+                    "",
+                    "",
+                    "",
+                    "隔离测试夹具",
+                    "",
+                    "通过",
+                    "",
+                ],
+            ]
+        )
+        raw = buf.getvalue().encode("utf-8-sig")
+        response = client.post(
+            ARCHIVES,
+            params=meta | {"size_bytes": len(raw), "sha256": digest(raw)},
+            content=raw,
+            headers={"Content-Type": "text/csv", "Idempotency-Key": uuid4().hex},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["data"]["id"]
+
+    one_project("24轴")
+    decide(remote, engine, old, "approve", qa)
+    decide(remote, engine, task(engine, "review"), "approve", qa)
+    with engine.begin() as conn:
+        assert not approvals.basis(conn, sn)
+        unit = one(conn, "SELECT counts,release_state FROM mfg_units WHERE sn=:sn", sn=sn)
+        assert unit["counts"]["通过"] == 1 and unit["release_state"] != "RELEASED"
+    login("MFG_PLANNER")
+    order = client.post(
+        "/api/v1/work-orders", json={"order_no": "FIXTURE", "model": "28轴", "planned_qty": 1}
+    ).json()["data"]
+    batch = client.post(
+        "/api/v1/work-orders/" + order["id"] + "/sn-import",
+        files={"file": ("plan.csv", ("SN\n" + sn + "\n").encode())},
+    ).json()["data"]
+    assert client.post("/api/v1/sn-import-batches/" + batch["id"] + "/confirm").is_success
+    drain(engine, remote[0])
+    unit = client.get("/api/v1/units/" + sn).json()["data"]
+    assert unit["model"] == "28轴" and unit["binding_state"] == "CONFLICT"
+    assert unit["counts"]["通过"] == 0
+    login("MFG_OPERATOR")
+    one_project("28轴")
+    with engine.begin() as conn:
+        recompute(conn, sn)
+        assert not approvals.basis(conn, sn)
+        unit = one(conn, "SELECT model,binding_state,counts FROM mfg_units WHERE sn=:sn", sn=sn)
+        assert (
+            unit["model"] == "28轴"
+            and unit["binding_state"] == "CONFLICT"
+            and unit["counts"]["通过"] == 1
+        )

@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from app.config import settings
 from app.core.errors import AppError
 from app.services.business_db import enqueue, json_value, lock, many, one, query
 from app.services.result_csv import CATALOG, VERDICTS
@@ -142,41 +143,65 @@ def compute_unit_summary(rows_by_archive, catalog, model):
     return {"summary_state": state, "counts": dict(counts), "latest": projects}
 
 
+def blocked_in_production(source_kind):
+    return source_kind == "simulated" and settings().env == "prod"
+
+
+def archive_scope(conn, sn):
+    archives = many(
+        conn,
+        """SELECT id,status,revision,submitted_at,submitted_by,robot_id,model,source_kind
+        FROM mfg_result_archives WHERE serial_number=:sn ORDER BY submitted_at,id""",
+        sn=sn,
+    )
+    if not archives:
+        return [], None, False
+    # A real unit is summarized only from real archives, including in test environments.
+    real = [a for a in archives if a["source_kind"] == "real"]
+    scoped = real or archives
+    plan = one(conn, "SELECT model FROM mfg_plan_sns WHERE sn=:sn", sn=sn)
+    model = plan["model"] if plan else scoped[0]["model"]
+    return scoped, model, any(a["model"] != model for a in scoped)
+
+
 def recompute(conn, sn):
     # Serialize materialized robot bindings across SNs; uploads serialize by SN independently.
     lock(conn, "unit-bindings")
     lock(conn, "sn:" + sn)
-    archives = many(
-        conn,
-        "SELECT id,status,submitted_at,robot_id,model FROM mfg_result_archives WHERE serial_number=:sn ORDER BY submitted_at,id",
-        sn=sn,
-    )
+    archives, model, model_conflict = archive_scope(conn, sn)
     if not archives:
         return
     grouped = {a["id"]: [] for a in archives}
     for row in many(
         conn,
         """SELECT r.id,r.archive_id,r.case_code,r.level,r.verdict,r.ended_at FROM mfg_result_rows r JOIN
-        mfg_result_archives a ON a.id=r.archive_id WHERE a.serial_number=:sn""",
-        sn=sn,
+        mfg_result_archives a ON a.id=r.archive_id WHERE a.id=ANY(CAST(:ids AS uuid[]))""",
+        ids=list(grouped),
     ):
         grouped[row["archive_id"]].append(row)
     for a in archives:
         a["rows"] = grouped[a["id"]]
-    model = archives[-1]["model"]
-    summary = compute_unit_summary(archives, CATALOG_ROWS, model)
+    source = archives[0]["source_kind"]
+    production_simulation = blocked_in_production(source)
+    eligible = [] if production_simulation else [a for a in archives if a["model"] == model]
+    summary = compute_unit_summary(eligible, CATALOG_ROWS, model)
     robots = {a["robot_id"] for a in archives}
     others = many(
         conn,
-        "SELECT DISTINCT serial_number FROM mfg_result_archives WHERE serial_number<>:sn AND robot_id=ANY(:robots)",
+        "SELECT DISTINCT serial_number FROM mfg_result_archives WHERE serial_number<>:sn AND robot_id=ANY(:robots) AND source_kind=:source",
+        source=source,
         sn=sn,
         robots=list(robots),
     )
-    binding = "CONFLICT" if len(robots) > 1 or others else "OK"
+    binding = "CONFLICT" if model_conflict or len(robots) > 1 or others else "OK"
     if binding == "CONFLICT":
+        if model_conflict and summary["summary_state"] == "ALL_PASS":
+            summary["summary_state"] = "PENDING_REVIEW"
         query(
             conn,
-            "UPDATE mfg_units SET binding_state='CONFLICT' WHERE sn=ANY(:sns)",
+            """UPDATE mfg_units SET binding_state='CONFLICT',
+            release_state=CASE WHEN release_state='RELEASED' THEN 'NEEDS_RERELEASE' ELSE release_state END
+            WHERE sn=ANY(:sns)""",
             sns=[r["serial_number"] for r in others],
         )
         enqueue(
@@ -187,7 +212,11 @@ def recompute(conn, sn):
         )
     prior = one(conn, "SELECT * FROM mfg_units WHERE sn=:sn FOR UPDATE", sn=sn)
     released = prior["release_state"] if prior else "NOT_RELEASED"
-    if released == "RELEASED" and prior["last_tested_at"] < archives[-1]["submitted_at"]:
+    if released == "RELEASED" and (
+        binding != "OK"
+        or production_simulation
+        or prior["last_tested_at"] < archives[-1]["submitted_at"]
+    ):
         released = "NEEDS_RERELEASE"
         enqueue(
             conn, "alert.rerelease_required", "rerelease:" + str(archives[-1]["id"]), {"sn": sn}
