@@ -16,6 +16,5 @@ for suffix in mfg-pg-data mfg-archive mfg-software mfg-backup; do
 done
 compose+=(-p "$target")
 "${compose[@]}" up -d --wait postgres
-"${compose[@]}" run --rm --no-deps -T \
-    -v "${project}_mfg-backup:/backup:ro" -v "${target}_mfg-archive:/archive" -v "${target}_mfg-software:/software" \
-    backup restore "$2"
+export MFG_SOURCE_BACKUP_VOLUME="${project}_mfg-backup"
+"${compose[@]}" run --rm --no-deps -T restore restore "$2"

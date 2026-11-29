@@ -4,7 +4,10 @@ PY = $(CURDIR)/.venv/bin
 
 .PHONY: dev-up dev-down test lint migrate fmt frontend-check
 dev-up: deploy/secrets/tls/fullchain.pem
-	$(COMPOSE) up --build -d
+	$(COMPOSE) build api web fake-feishu
+	$(COMPOSE) up -d --wait postgres
+	$(COMPOSE) run --rm --no-deps api alembic upgrade head
+	$(COMPOSE) up -d --no-build
 
 deploy/secrets/tls/fullchain.pem:
 	mkdir -p deploy/secrets/tls

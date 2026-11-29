@@ -1,8 +1,9 @@
 """Append-only provenance of verified historical factory imports."""
+
 from alembic import op
 
 revision = "0009"
-down_revision = "0005"
+down_revision = "0006"
 
 
 def upgrade():

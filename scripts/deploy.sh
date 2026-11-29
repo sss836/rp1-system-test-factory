@@ -12,8 +12,8 @@ fi
 read -r -p "为项目 $project 执行数据库升级？请输入完整项目名：" confirm
 [[ "$confirm" == "$project" ]] || { echo "迁移未执行" >&2; exit 2; }
 "${compose[@]}" run --rm --no-deps api alembic upgrade head
-"${compose[@]}" up -d --no-build
-curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 2 --max-time 5 "$endpoint/readyz" >/dev/null
+"${compose[@]}" --profile production up -d --no-build
+curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 "$endpoint/readyz" >/dev/null
 for attempt in {1..24}; do
     if [[ $("${compose[@]}" exec -T postgres psql -XAt -U mfg -d mfg -c "select exists(select from mfg_integration_state where name='connector' and at>now()-interval '60 seconds')") == t ]]; then
         echo "API 和飞书连接器心跳正常"; exit 0
