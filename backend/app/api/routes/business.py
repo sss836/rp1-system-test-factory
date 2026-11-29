@@ -1,4 +1,4 @@
-from app.api.routes import evidence, factory, production, quality
+from app.api.routes import evidence, factory, production, quality, software
 from fastapi import APIRouter
 
 router = APIRouter(prefix="/api/v1")
@@ -9,3 +9,5 @@ router.include_router(evidence.router)
 router.include_router(production.router)
 
 router.include_router(quality.router)
+
+router.include_router(software.router)

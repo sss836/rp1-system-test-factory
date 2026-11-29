@@ -53,7 +53,7 @@ def current_user(request: Request):
         row = (
             db.execute(
                 text(
-                    "SELECT user_id,csrf_hash,expires_at FROM mfg_sessions WHERE id_hash=:sid AND revoked_at IS NULL AND expires_at>now()"
+                    "SELECT user_id,csrf_hash,expires_at,workstation FROM mfg_sessions WHERE id_hash=:sid AND revoked_at IS NULL AND expires_at>now()"
                 ),
                 {"sid": sid},
             )
@@ -71,6 +71,7 @@ def current_user(request: Request):
             ):
                 raise AppError("csrf_invalid", "会话校验失败", 403)
         request.state.session_expires = row["expires_at"]
+        request.state.workstation = row["workstation"]
         return identity(db, row["user_id"])
 
 
