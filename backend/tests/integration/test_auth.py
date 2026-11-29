@@ -152,3 +152,21 @@ def test_h5(clients):
         == "operator"
     )
     assert c.post("/api/v1/auth/login", json={}).status_code == 410
+
+
+def test_admin_audit_search(clients):
+    client, external = clients
+    login(client, external, "operator")
+    assert client.get("/api/v1/admin/audit").status_code == 403
+    admin = login(client, external)
+    params = {"action": "auth.login", "actor": admin["id"], "limit": 1}
+    page = client.get("/api/v1/admin/audit", params=params).json()["data"]
+    assert len(page["items"]) == 1
+    row = page["items"][0]
+    assert row["actor_user_id"] == admin["id"] and row["action"] == "auth.login"
+    assert (
+        client.get("/api/v1/admin/audit", params=params | {"cursor": row["id"]}).json()["data"][
+            "items"
+        ]
+        == []
+    )
