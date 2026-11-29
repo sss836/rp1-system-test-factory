@@ -1,18 +1,22 @@
 import logging
 import signal
+from datetime import UTC, datetime
 from functools import lru_cache
 from threading import Event
 
 from app.config import settings
 from app.core.errors import AppError
 from app.core.logging import configure
-from app.services import approvals
+from app.services import alerts, approvals
 from app.services.business_db import enqueue, one, query
+from app.services.feishu import messages
 from app.services.feishu.approval import ApprovalService
 from app.services.production import recompute
 from sqlalchemy import create_engine
 
 KINDS = [
+    "message.deliver",
+    "message.alert",
     "unit.recompute",
     "approval.review.create",
     "approval.supersede",
@@ -30,7 +34,20 @@ def approval_service():
 def handle(conn, service, event):
     kind = event["kind"]
     p = event["payload"]
-    if kind == "unit.recompute":
+    if kind.startswith("card."):
+        messages.prepare(conn, event, kind, p)
+    elif kind.startswith("alert."):
+        target = (
+            p.get("sn") or p.get("target") or p.get("archive_id") or p.get("task_id") or "量产服务"
+        )
+        now = datetime.now(UTC)
+        alerts.record(conn, kind, target, p.get("reason") or p.get("event") or kind, now)
+        alerts.flush(conn, now)
+    elif kind == "message.alert":
+        messages.prepare(conn, event, "alert." + str(p["type"]).removeprefix("alert."), p)
+    elif kind == "message.deliver":
+        messages.send(conn, service, event)
+    elif kind == "unit.recompute":
         recompute(conn, p["sn"])
         approvals.after_recompute(conn, p["sn"])
     elif kind == "approval.supersede":
@@ -43,14 +60,30 @@ def handle(conn, service, event):
         approvals.take_slot(conn, "approval_poll", 60)
         approvals.apply(conn, service, p["instance"])
     elif kind == "approval.definition":
-        service.fetch_definition(p["kind"])
+        label = "definition." + p["kind"]
+        try:
+            service.fetch_definition(p["kind"])
+        except AppError as exc:
+            definition_status(conn, label, exc.code)
+            raise
+        definition_status(conn, label, "ok")
+
+
+def definition_status(conn, label, value):
+    query(
+        conn,
+        """INSERT INTO mfg_integration_state(name,detail) VALUES(:name,:value) ON CONFLICT(name)
+        DO UPDATE SET at=now(),detail=excluded.detail""",
+        name=label,
+        value=value,
+    )
 
 
 def run_one(engine, service=None):
     with engine.begin() as conn:
         e = one(
             conn,
-            """SELECT * FROM mfg_outbox WHERE kind=ANY(:kinds) AND done_at IS NULL AND failed_at IS NULL AND next_at<=now()
+            """SELECT * FROM mfg_outbox WHERE (kind=ANY(:kinds) OR kind LIKE 'card.%' OR kind LIKE 'alert.%') AND done_at IS NULL AND failed_at IS NULL AND next_at<=now()
             ORDER BY (kind='unit.recompute') DESC,id FOR UPDATE SKIP LOCKED LIMIT 1""",
             kinds=KINDS,
         )
@@ -94,7 +127,11 @@ def run_one(engine, service=None):
                     {"event": e["kind"], "task_id": task},
                 )
             return True
-        query(conn, "UPDATE mfg_outbox SET done_at=now(),last_error=NULL WHERE id=:id", id=e["id"])
+        query(
+            conn,
+            "UPDATE mfg_outbox SET done_at=now(),last_error=NULL WHERE id=:id AND failed_at IS NULL",
+            id=e["id"],
+        )
         return True
 
 
@@ -169,6 +206,7 @@ def main():
             try:
                 with engine.begin() as conn:
                     schedule(conn)
+                    alerts.detect(conn)
                 handled = run_one(engine, service)
                 received = inbox_one(engine, service)
                 if handled or received:

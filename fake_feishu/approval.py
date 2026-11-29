@@ -135,3 +135,21 @@ def decide(instance: str, p: Decision):
 def list_events(cursor: int = 0):
     items = events[cursor : cursor + 100]
     return {"items": items, "next_cursor": cursor + len(items)}
+
+
+messages = {}
+
+
+@router.post("/open-apis/im/v1/messages")
+def send_message(payload: dict, receive_id_type: str):
+    if "message_403" in faults:
+        raise HTTPException(403)
+    if receive_id_type != "chat_id" or payload.get("msg_type") != "interactive":
+        raise HTTPException(422)
+    data = messages.setdefault(payload["uuid"], payload | {"message_id": str(uuid4())})
+    return {"code": 0, "data": {"message_id": data["message_id"]}}
+
+
+@router.get("/_fake/messages")
+def sent_messages():
+    return {"items": list(messages.values())}
