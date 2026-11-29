@@ -14,8 +14,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {...init, headers, credentials:"include"});
   const body = await response.json();
   if (!response.ok) {
-    if (response.status === 401) window.dispatchEvent(new Event("mfg:login-required"));
-    throw new ApiError(response.status, body.error?.code ?? "network_error", body.error?.message ?? "请求失败", body.error?.incident);
+    if (response.status === 401 && !path.startsWith("/api/v1/auth/")) window.dispatchEvent(new Event("mfg:login-required"));
+    throw new ApiError(response.status, body.error?.code ?? "network_error", (body.error?.message ?? "请求失败") + (body.error?.incident ? "（诊断编号 " + body.error.incident + "）" : ""), body.error?.incident);
   }
   return body.data as T;
 }
