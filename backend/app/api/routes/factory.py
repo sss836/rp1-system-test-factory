@@ -164,13 +164,15 @@ def download(uid: UUID, request: Request, user: Reader):
 @router.get(ARCHIVES + "/{uid}/latest-report.pdf")
 def latest_report(uid: UUID, request: Request, user: Reader):
     from app.services.result_pdf import render_report
+    from app.services.result_report_evidence import report_evidence
 
     with request.app.state.engine.begin() as conn:
         snapshot = results.latest_snapshot(conn, uid)
         rows = results.effective_rows(conn, snapshot["id"])
+        motions, history = report_evidence(conn, snapshot, rows)
         audit(conn, "archive.report_download", str(snapshot["id"]), actor=user["id"])
     return Response(
-        render_report(snapshot, rows),
+        render_report(snapshot, rows, motions, history),
         media_type="application/pdf",
         headers={
             "Content-Disposition": f'attachment; filename="RP1-{snapshot["id"]}.pdf"',
