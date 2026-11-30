@@ -22,7 +22,7 @@ export const entries = [
   ["/defects", "不良"],
   ["/stations", "工位"],
   ["/software", "软件发布"],
-  ["/admin/roles", "角色授权"],
+  ["/admin/roles", "账号与角色"],
   ["/admin/integration", "集成状态"],
   ["/admin/audit", "审计"],
 ] as const;
@@ -124,7 +124,7 @@ export default function App({
               path="/admin/roles"
               element={
                 <>
-                  <h1>角色授权</h1>
+                  <h1>账号与角色</h1>
                   <Roles />
                 </>
               }

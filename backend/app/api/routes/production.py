@@ -314,6 +314,7 @@ def matching(conn, filters, cursor=None, limit=None):
     for name, expr in {
         "work_order": "(o.order_no=:work_order OR CAST(o.id AS text)=:work_order)",
         "model": "u.model=:model",
+        "robot_id": "EXISTS(SELECT FROM mfg_result_archives a WHERE a.serial_number=u.sn AND a.robot_id=:robot_id)",
         "summary_state": "u.summary_state=:summary_state",
         "release_state": "u.release_state=:release_state",
         "q": "(u.sn ILIKE '%'||:q||'%' OR u.robot_id ILIKE '%'||:q||'%')",
@@ -403,7 +404,7 @@ def unit(sn: str, request: Request, user: Reader):
                 WHERE t.sn=:sn AND t.kind='review'
                 ORDER BY t.archive_id,t.created_at DESC,t.id DESC,d.id DESC
             )
-            SELECT a.id,a.status,a.source_id,a.robot_id,a.source_kind,a.revision,
+            SELECT a.id,a.status,a.source_id,a.robot_id,a.source_kind,a.model,a.revision,a.submission_mode,
                 a.submitted_at,a.submitted_by,u.name AS submitter_name,a.trace_sha256,
                 CASE WHEN r.id IS NOT NULL THEN to_jsonb(r)-'archive_id' END AS review
             FROM mfg_result_archives a JOIN mfg_users u ON u.id=a.submitted_by

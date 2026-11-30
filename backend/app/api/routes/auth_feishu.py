@@ -186,11 +186,6 @@ def auth_config():
     return ok({"app_id": settings().feishu_app_id, "jssdk_url": settings().feishu_jssdk_url})
 
 
-@router.post("/login")
-def password_disabled():
-    raise AppError("password_login_disabled", "请使用飞书登录", 410)
-
-
 @router.get("/feishu/login")
 def login(request: Request, next: str = "/"):
     return start(request, "web", secrets.token_urlsafe(32), next_path=local_path(next))

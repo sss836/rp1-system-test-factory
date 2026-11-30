@@ -36,7 +36,7 @@
 - `GET /api/v1/auth/feishu/login?next=/units`：重定向到 `https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id&redirect_uri&state`。
 - `GET /api/v1/auth/feishu/callback?code&state`：飞书回调。校验 state 后签发会话，再重定向到 `next`（只允许站内相对路径）。
 
-### 1.3 上位机：桌面 PKCE（新增）
+### 1.3 旧版上位机桌面 PKCE 兼容入口
 
 ```text
 1) 上位机生成 code_verifier（43–128 字符）和 code_challenge = BASE64URL(SHA256(verifier))，生成 state；
@@ -58,7 +58,8 @@
 
 - `GET /api/v1/auth/me` → `{"data": {"user": User, "expires_at": "..."}}`
 - `POST /api/v1/auth/logout` → 204
-- `POST /api/v1/auth/login`（账号密码登录）：量产系统**不提供**，返回 410 `password_login_disabled`。
+- 新版原生上位机通过内网 HTTPS 调用 `POST /api/v1/auth/login`，JSON 字段为 `username`、`password` 和可选的 `workstation`（上位机编号）。`client` 可取 `desktop`（默认）或 `web`。返回 `{data:{user,expires_at}}`，同时写入相同的 Secure 会话和 CSRF Cookie。失败均返回通用凭据错误，超过尝试次数暂时限制登录。
+- 管理员使用 `POST /api/v1/admin/users` 创建启用的个人身份。字段为 `name`、`username`、`password`、`roles`、`reason` 和可选的真实 `feishu_user_id`。已有用户通过 `PUT /api/v1/admin/users/{id}/credentials` 登记、改名或重置，字段为 `username`、`password`、`reason`。两者均要求管理员会话及 CSRF，成功返回 `{data:{id,username}}`。账号3–64位、支持字母数字及 ._-，统一小写；密码12–128个字符。分配或重置凭据会撤销目标用户现有会话。用户列表可按账号、姓名或飞书用户 ID 查找。
 
 ### 1.5 User 对象
 
@@ -100,6 +101,10 @@
  "formal_statistics_eligible": false}
 ```
 
+部分项目使用 `POST /api/v1/factory/robot-result-archives/partial?{metadata}`，凭据、幂等键及回执与整份上传相同。上传所选项目的真实 CSV；子项随对应项目上传。相同 SN 只合并同机器人编号、机型及数据来源。服务器为本次飞书审核冻结完整行清单，选中行替换同项目号和原始子项 ID 的行，未上传行保留原始来源、工位及提交人。每次原件与追溯按新归档 ID 保存。完整提交直接成为该范围的当前整机报告，提交顺序在服务器取得样品锁后确定，保留行内原始测量时间。相同 SN 已绑定其他机器人编号时返回 409。同一机器人历史保留的不同机型或来源各有独立审核范围。
+
+详情的 `rows` 是本次原始上传行，部分归档另返回 `effective_rows`（当次审核快照）及逐行 `source_archive_id`、`submitted_by`、`submitter_name`。`GET /api/v1/factory/robot-result-archives/{id}/latest-report.pdf` 下载该机器人编号和 SN、机型、来源当前的整机 PDF。报告列出审核状态、缺少的项目和来源归档。适用版本需先显式迁移到 Alembic 0010。
+
 ### 2.2 上传追溯清单
 
 `POST /api/v1/factory/robot-result-archives/{id}/trace`
@@ -110,7 +115,7 @@
 
 ### 2.3 查询
 
-- `GET /api/v1/factory/robot-result-archives?serial_number=&source_id=&status=&limit=&cursor=` → 列表
+- `GET /api/v1/factory/robot-result-archives?robot_id=&serial_number=&source_id=&status=&limit=&cursor=` → 列表
 - `GET /api/v1/factory/robot-result-archives/{id}` → 详情，含 `status`、`revision`、`review`（审批任务状态、审批人、意见、时间、飞书审批链接）、`rows`
 - `GET /api/v1/factory/robot-result-archives/{id}/file` → 原始 CSV（下载前复核哈希）
 - `POST /api/v1/factory/robot-result-archives/{id}/review` → **固定返回 410** `review_in_feishu_only`（单一入口）
@@ -218,7 +223,9 @@ Release 对象：
 | `login_required` | 401 | 会话失效 | 请重新扫码登录 |
 | `csrf_invalid` | 403 | CSRF 校验失败 | 请重新登录 |
 | `forbidden` | 403 | 角色不足 | 当前账号没有此权限 |
-| `password_login_disabled` | 410 | 量产系统不支持账号密码登录 | 请使用飞书扫码 |
+| `invalid_credentials` | 401 | 凭据或登录授权无效 | 核对账号或联系管理员 |
+| `login_rate_limited` | 429 | 登录尝试过于频繁 | 等待十分钟后重试 |
+| `https_required` | 403 | 个人凭据要求 HTTPS | 使用已受信任的内网 HTTPS 地址 |
 | `review_in_feishu_only` | 410 | 审核只能在飞书审批完成 | — |
 | `simulated_not_accepted` | 422 | 正式环境拒绝模拟数据 | 模拟数据不能上传到量产台账 |
 | `upload_version_too_old` | 426 | 上位机版本低于最低版本 | 请先升级上位机 |

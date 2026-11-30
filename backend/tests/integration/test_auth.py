@@ -36,7 +36,7 @@ def clients(monkeypatch):
         monkeypatch.setenv(k, v)
     settings.cache_clear()
     try:
-        command.upgrade(Config("alembic.ini"), "0002")
+        command.upgrade(Config("alembic.ini"), "head")
         with (
             TestClient(app, base_url="https://localhost", follow_redirects=False) as client,
             TestClient(fake, follow_redirects=False) as external,
@@ -151,7 +151,7 @@ def test_h5(clients):
         ]
         == "operator"
     )
-    assert c.post("/api/v1/auth/login", json={}).status_code == 410
+    assert c.post("/api/v1/auth/login", json={}).status_code == 422
 
 
 def test_admin_audit_search(clients):

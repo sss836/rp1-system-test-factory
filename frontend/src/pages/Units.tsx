@@ -36,6 +36,7 @@ export function Units() {
         {(
           [
             ["q", "SN"],
+            ["robot_id", "机器人编号"],
             ["work_order", "工单"],
             ["source_id", "工位"],
             ["model", "机型"],
@@ -214,7 +215,7 @@ function Measurements({ project }: { project: Project }) {
             <>
               <Source kind={archive.source_kind} required />
               <Grid
-                rows={archive.rows.filter(
+                rows={(archive.effective_rows ?? archive.rows).filter(
                   (row) => row.case_code === project.case_code,
                 )}
                 identify={(row) => row.record_id}
@@ -257,6 +258,12 @@ export function UnitDetail() {
             />
           </div>
           <p>{[u.model, u.order_no, u.robot_id].filter(Boolean).join(" · ")}</p>
+          {u.binding_state === "CONFLICT" && <p role="alert">样品绑定冲突，请按来源归档核对机器人编号、SN 和机型。</p>}
+          {u.archives?.length && u.binding_state !== "CONFLICT" ? (
+            <a download href={"/api/v1/factory/robot-result-archives/" + encodeURIComponent(
+              u.archives.find(a => a.source_kind === "real")?.id ?? u.archives[0].id
+            ) + "/latest-report.pdf"}>下载最新整机报告 PDF</a>
+          ) : null}
           <UnitSection name="项目进度">
             <Grid
               rows={u.projects ?? []}

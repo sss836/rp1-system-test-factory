@@ -38,17 +38,19 @@ export function ArchiveDetail() {
   const { id = "" } = useParams(),
     q = useData<Archive>(apiBase + encodeURIComponent(id));
   const [level, setLevel] = useState(""),
-    [verdict, setVerdict] = useState("");
+    [verdict, setVerdict] = useState(""),
+    [onlyUploaded, setOnlyUploaded] = useState(false);
   return (
     <State query={q}>
       {(r) => (
         <>
           <h1>归档详情</h1>
+          {r.submission_mode === "partial" && <p>本次上传 {r.rows.length} 行，审核快照共 {r.effective_rows?.length} 行。</p>}
           <p>
             <Link to={"/units/" + encodeURIComponent(r.serial_number)}>
               {r.serial_number}
             </Link>{" "}
-            · {r.model} · {r.source_id} <Source kind={r.source_kind} required />
+            · {r.robot_id} · {r.model} · {r.source_id} <Source kind={r.source_kind} required />
           </p>
           <p>
             <StatusTag value={r.status} /> <When value={r.submitted_at} /> ·{" "}
@@ -72,9 +74,18 @@ export function ArchiveDetail() {
             >
               下载原始 CSV
             </a>
+            <a download href={"/api/v1/" + apiBase + encodeURIComponent(id) + "/latest-report.pdf"}>
+              下载该样品最新整机报告 PDF
+            </a>
             <Link to={"/archives/" + id + "/evidence"}>查看证据</Link>
           </div>
           <div className="filters">
+            {r.effective_rows && <label>显示范围
+              <select value={onlyUploaded ? "upload" : "snapshot"} onChange={e => setOnlyUploaded(e.target.value === "upload")}>
+                <option value="snapshot">本次审核的合并快照</option>
+                <option value="upload">仅本次上传的行</option>
+              </select>
+            </label>}
             {["记录层级", "结论"].map((name, i) => {
               const opts = i
                 ? ["通过", "不通过", "中断", "待复核", "未测试", "不适用"]
@@ -98,13 +109,19 @@ export function ArchiveDetail() {
             })}
           </div>
           <Grid
-            rows={r.rows.filter(
+            rows={(r.effective_rows ?? r.rows).filter(
               (row) =>
+                (!onlyUploaded || row.source_archive_id === id) &&
                 (!level || row.level === level) &&
                 (!verdict || row.verdict === verdict),
             )}
             identify={(row, i) => String(row.id ?? i)}
-            columns={columns.map((title, i) => ({
+            columns={[...(r.effective_rows ? [{
+              title: "行来源",
+              cell: (row: Archive["rows"][number]) => <><Link to={"/archives/" + row.source_archive_id}>
+                {row.source_archive_id === id ? "本次上传" : "原始归档"}
+              </Link>{" · "}{row.submitter_name || row.submitted_by}</>,
+            }] : []), ...columns.map((title, i) => ({
               title,
               cell: (row: Archive["rows"][number]) =>
                 i === 15 ? (
@@ -112,7 +129,7 @@ export function ArchiveDetail() {
                 ) : (
                   row.cells[i] || "—"
                 ),
-            }))}
+            }))]}
           />
         </>
       )}

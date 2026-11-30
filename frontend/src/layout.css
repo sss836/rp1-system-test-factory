@@ -345,3 +345,15 @@ pre {
   header span { min-width: 0; overflow-wrap: anywhere; }
   .filters input, .filters select, .form-field input, .form-field textarea { max-width: 100%; }
 }
+
+.login-page {
+  max-width: 490px;
+  margin: 8vh auto 0;
+}
+.login-page .panel {
+  padding: clamp(20px, 4vw, 32px);
+}
+.login-page .form-field input {
+  width: 100%;
+  min-height: 42px;
+}

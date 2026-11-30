@@ -433,3 +433,150 @@ def test_plan_model_and_source_never_borrow_passing_projects(business_app, sampl
             and unit["binding_state"] == "CONFLICT"
             and unit["counts"]["通过"] == 1
         )
+
+
+def test_review_uses_frozen_rows_and_later_full_submission_replaces_entire_snapshot(
+    business_app, sample_export, remote
+):
+    import json
+
+    client, app, login = business_app
+    engine = app.state.engine
+    qa = "test-" + login("MFG_QA")
+    actor1 = login("MFG_OPERATOR")
+    first = upload(client, sample_export)
+    drain(engine, remote[0])
+    decide(remote, engine, task(engine, "review"), "approve", qa, "原审核")
+    actor2 = login("MFG_OPERATOR")
+    meta, raw, _ = sample_export
+    original = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
+
+    def submit(route, station, actual, observed, verdict, model="24轴", robot_id=meta["robot_id"]):
+        row = next(r.copy() for r in original[1:] if r[7] == "SYS-002")
+        row[0], row[1], row[3], row[10], row[11], row[13], row[15] = (
+            uuid4().hex,
+            station,
+            model,
+            observed,
+            observed,
+            actual,
+            verdict,
+        )
+        stream = io.StringIO(newline="")
+        csv.writer(stream).writerows([original[0], row])
+        data = stream.getvalue().encode("utf-8-sig")
+        return client.post(
+            route,
+            params=meta
+            | dict(source_id=station, size_bytes=len(data), sha256=digest(data), robot_id=robot_id),
+            content=data,
+            headers={"Content-Type": "text/csv", "Idempotency-Key": uuid4().hex},
+        )
+
+    res = submit(ARCHIVES + "/partial", "PC-02", "按原始记录复查", "2020-01-01T01:00:00Z", "不通过")
+    assert res.status_code == 201, res.text
+    partial = res.json()["data"]["id"]
+    drain(engine, remote[0])
+    review = task(engine, "review")
+    form = {
+        f["id"]: f["value"]
+        for f in json.loads(fake_state.instances[review["instance_code"]]["form"])
+    }
+    assert "通过 11" in form["widget_summary"] and "不通过 1" in form["widget_summary"]
+    assert "SYS-002" in form["widget_fail_items"] and partial in form["widget_detail_url"]
+    decide(remote, engine, review, "approve", qa, "已核实复查依据")
+    with engine.connect() as conn:
+        assert (
+            one(conn, "SELECT summary_state FROM mfg_units WHERE sn='000Syn'")["summary_state"]
+            == "HAS_FAIL"
+        )
+
+    # A full upload on a third workstation can explicitly select earlier measured results.
+    res = submit(ARCHIVES, "PC-03", "完整提交", "2019-01-01T01:00:00Z", "中断")
+    assert res.status_code == 201, res.text
+    last = res.json()["data"]["id"]
+    wrong = submit(
+        ARCHIVES, "PC-03", "另一台机器人", "2019-01-01T01:00:00Z", "通过", robot_id="other"
+    )
+    assert wrong.status_code == 409
+    drain(engine, remote[0])
+    unit = client.get("/api/v1/units/000Syn").json()["data"]
+    assert (
+        unit["latest"]["SYS-002"]["archive_id"] == last
+        and unit["latest"]["SYS-002"]["verdict"] == "中断"
+    )
+    assert unit["latest"]["SYS-001"]["verdict"] == "未测试"
+    assert unit["release_state"] != "RELEASED"
+    assert client.get(ARCHIVES + "/" + first).json()["data"]["review"]["comments"] == ["原审核"]
+    frozen = client.get(ARCHIVES + "/" + partial).json()["data"]
+    assert (
+        frozen["review"]["comments"] == ["已核实复查依据"] and len(frozen["effective_rows"]) == 32
+    )
+    assert {r["submitted_by"] for r in frozen["effective_rows"]} == {actor1, actor2}
+    rows = client.get(ARCHIVES + "/" + last).json()["data"]["rows"]
+    assert len(rows) == 1 and rows[0]["row_version"] == 3
+
+    # A full archive on the same robot with a conflicting model stays in its own review scope.
+    other_model = submit(
+        ARCHIVES, "PC-03", "机型冲突", "2019-01-01T01:00:00Z", "不通过", model="28轴"
+    )
+    assert other_model.status_code == 201, other_model.text
+    second_model = other_model.json()["data"]["id"]
+    drain(engine, remote[0])
+    with engine.connect() as conn:
+        active = many(
+            conn,
+            "SELECT archive_id FROM mfg_approval_tasks WHERE kind='review' AND state='PENDING'",
+        )
+        assert {str(row["archive_id"]) for row in active} == {last, second_model}
+    detail = client.get("/api/v1/units/000Syn").json()["data"]
+    assert (
+        detail["binding_state"] == "CONFLICT" and detail["latest"]["SYS-002"]["archive_id"] == last
+    )
+    filtered = client.get(
+        ARCHIVES, params={"robot_id": meta["robot_id"], "serial_number": "000Syn"}
+    )
+    assert len(filtered.json()["data"]["items"]) == 4
+    assert (
+        client.get(ARCHIVES, params={"robot_id": "other", "serial_number": "000Syn"}).json()[
+            "data"
+        ]["items"]
+        == []
+    )
+
+
+def test_non_feishu_person_submits_and_backend_creates_approval(
+    business_app, sample_export, remote, monkeypatch
+):
+    import json
+    import secrets
+
+    admin, app, login = business_app
+    login("MFG_ADMIN")
+    pw = secrets.token_urlsafe(20)
+    body = {
+        "username": "operator.new",
+        "password": pw,
+        "name": "新测试员",
+        "roles": ["MFG_OPERATOR"],
+        "reason": "测试",
+    }
+    uid = admin.post("/api/v1/admin/users", json=body).json()["data"]["id"]
+    native = TestClient(app, base_url="https://localhost")
+    assert (
+        native.post(
+            "/api/v1/auth/login", json={"username": "operator.new", "password": pw}
+        ).status_code
+        == 200
+    )
+    native.headers["X-CSRF-Token"] = native.cookies["rp1_csrf"]
+    archive = upload(native, sample_export)
+    monkeypatch.setenv("MFG_APPROVAL_INITIATOR_USER_ID", "fixture-approved-proxy")
+    drain(app.state.engine, remote[0])
+    t = task(app.state.engine, "review")
+    assert str(t["initiator_user_id"]) == uid and str(t["archive_id"]) == archive
+    instance = fake_state.instances[t["instance_code"]]
+    assert instance["user_id"] == "fixture-approved-proxy"
+    form = {f["id"]: f["value"] for f in json.loads(instance["form"])}
+    assert "新测试员" in form["widget_summary"]
+    assert native.get(ARCHIVES + "/" + archive).json()["data"]["submitted_by"] == uid

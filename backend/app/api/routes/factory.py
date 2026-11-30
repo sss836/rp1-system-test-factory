@@ -25,6 +25,7 @@ def production_source(kind):
         raise AppError("simulated_not_accepted", "正式环境拒绝模拟来源", 422)
 
 
+@router.post(ARCHIVES + "/partial", status_code=201)
 @router.post(ARCHIVES, status_code=201)
 async def upload(
     request: Request, p: Annotated[FactoryRobotUpload, Query()], user: Operator, key: Key
@@ -35,6 +36,7 @@ async def upload(
     }:
         raise AppError("invalid_content_type", "需要 CSV 原件", 415)
     production_source(p.source_kind)
+    partial = request.url.path.endswith("/partial")
     raw = await bounded_body(request, MAX_CSV_BYTES)
     version = request.headers.get("X-RP1-Client-Version")
 
@@ -45,11 +47,15 @@ async def upload(
             def receive():
                 if len(raw) != p.size_bytes or digest(raw) != p.sha256:
                     raise AppError("factory_result_checksum_mismatch", "原件长度或哈希不符", 422)
-                return results.accept_result(conn, p, raw, user["id"], version)
+                return results.accept_result(conn, p, raw, user["id"], version, partial=partial)
 
             return ok(
                 idempotent(
-                    conn, user["id"], key, ["upload", p.model_dump(), digest(raw), version], receive
+                    conn,
+                    user["id"],
+                    key,
+                    ["partial" if partial else "upload", p.model_dump(), digest(raw), version],
+                    receive,
                 )
             )
 
@@ -93,6 +99,7 @@ def archives(
     request: Request,
     user: Reader,
     serial_number: str | None = None,
+    robot_id: str | None = None,
     source_id: str | None = None,
     status: str | None = None,
     start: Annotated[datetime | None, Query(alias="from")] = None,
@@ -104,6 +111,7 @@ def archives(
     params = {"limit": limit + 1}
     for column, op, value in (
         ("serial_number", "=", serial_number),
+        ("robot_id", "=", robot_id),
         ("source_id", "=", source_id),
         ("status", "=", status),
         ("submitted_at", ">=", start),
@@ -150,6 +158,26 @@ def download(uid: UUID, request: Request, user: Reader):
         data,
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{uid}.csv"'},
+    )
+
+
+@router.get(ARCHIVES + "/{uid}/latest-report.pdf")
+def latest_report(uid: UUID, request: Request, user: Reader):
+    from app.services.result_pdf import render_report
+    from app.services.result_report_evidence import report_evidence
+
+    with request.app.state.engine.begin() as conn:
+        snapshot = results.latest_snapshot(conn, uid)
+        rows = results.effective_rows(conn, snapshot["id"])
+        motions, history = report_evidence(conn, snapshot, rows)
+        audit(conn, "archive.report_download", str(snapshot["id"]), actor=user["id"])
+    return Response(
+        render_report(snapshot, rows, motions, history),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="RP1-{snapshot["id"]}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
