@@ -1,4 +1,5 @@
 from app.services.business_db import many, one, query
+from app.services.presence_window import ONLINE_SQL
 from app.services.production import CATALOG_ROWS
 
 
@@ -61,7 +62,7 @@ def statistics(conn, start, end, work_order):
     )["n"]
     metrics["online_stations"] = one(
         conn,
-        "SELECT count(*) AS n FROM mfg_stations WHERE last_seen_at>=now()-interval '45 seconds'",
+        f"SELECT count(*) AS n FROM mfg_stations WHERE {ONLINE_SQL}",
     )["n"]
     metrics["project_pass_rates"] = many(
         conn,

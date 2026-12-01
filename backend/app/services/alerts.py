@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.services.business_db import enqueue, many, one, query
+from app.services.presence_window import TIMEOUT_SQL
 from app.services.software import debian_version_compare, valid_version
 
 
@@ -89,13 +90,13 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
     if during_shift(now):
         for station in many(
             conn,
-            """SELECT s.source_id,s.software_version,s.last_seen_at,s.last_presence->>'source_kind' AS source_kind,a.offline_since FROM mfg_stations s
+            f"""SELECT s.source_id,s.software_version,s.last_seen_at,{TIMEOUT_SQL} AS timeout_seconds,s.last_presence->>'source_kind' AS source_kind,a.offline_since FROM mfg_stations s
                 LEFT JOIN mfg_station_alert_state a USING(source_id) WHERE s.active AND s.last_seen_at IS NOT NULL""",
         ):
             source = station["source_id"]
             last = station["last_seen_at"]
             since = station["offline_since"]
-            offline = now - last > cutoff
+            offline = now - last > max(cutoff, timedelta(seconds=station["timeout_seconds"]))
             if offline != bool(since):
                 event = "card.station_offline" if offline else "card.station_online"
                 first = last if offline else since

@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
+from app.services.presence_window import LEGACY_TIMEOUT, ONLINE_SQL, SHARING_INTERVAL, SHARING_TIMEOUT
 from app.api.routes.access import Key, Operator, Reader, bounded_body
 from app.config import settings
 from app.core.audit import audit
@@ -197,6 +198,7 @@ class NativeRobot(BaseModel):
 class NativePresence(BaseModel):
     station_name: str = Field(min_length=1, max_length=128)
     source_id: str | None = Field(default=None, max_length=100)
+    sharing_interval_seconds: Literal[300] | None = None
     robots: list[NativeRobot] = Field(max_length=32)
     software_version: str | None = Field(default=None, max_length=128)
     workstation_type: str | None = Field(default=None, max_length=64)
@@ -229,7 +231,7 @@ def presence(conn, source, installation, name, payload, user, version, kind):
             "source_id": source,
             "accepted": len(payload["robots"]),
             "as_of_at": datetime.now(UTC),
-            "offline_after_seconds": 45,
+            "offline_after_seconds": SHARING_TIMEOUT if payload.get("sharing_interval_seconds") == SHARING_INTERVAL else LEGACY_TIMEOUT,
         }
     )
 
@@ -271,7 +273,7 @@ def stations(request: Request, user: Reader):
     with request.app.state.engine.connect() as conn:
         rows = many(
             conn,
-            """SELECT s.*,coalesce(last_seen_at>=now()-interval '45 seconds',false) AS online,
+            f"""SELECT s.*,{ONLINE_SQL} AS online,
             (SELECT count(*) FROM mfg_result_archives a WHERE a.source_id=s.source_id AND
             a.submitted_at>=(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')) AS today_submissions,
             (SELECT count(*) FROM mfg_result_archives a WHERE a.source_id=s.source_id AND a.status='PENDING') AS pending_reviews
