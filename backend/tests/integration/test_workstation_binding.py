@@ -117,13 +117,9 @@ def test_legacy_ten_second_bridge_is_unchanged(business_app):
 def test_site_user_copies_workstation_and_expiry(monkeypatch):
     from datetime import UTC, datetime
 
-    from app.core.errors import AppError
-    from app.main import app as main_app
-    from starlette.requests import Request
-
-    # Importing site_gateway installs its dependency override on app.main; keep it local.
-    monkeypatch.setattr(main_app, "dependency_overrides", dict(main_app.dependency_overrides))
     from app import site_gateway
+    from app.core.errors import AppError
+    from starlette.requests import Request
 
     # Reads are cached per session since T5; start each case from an empty cache.
     monkeypatch.setattr(site_gateway, "_cache", type(site_gateway._cache)())

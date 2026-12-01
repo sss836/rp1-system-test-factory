@@ -25,7 +25,7 @@ from fastapi import Request
 from app.config import settings
 from app.core.auth import current_user
 from app.core.errors import AppError
-from app.main import app
+from app.main import create_site_app
 from app.services.business_db import query
 
 IDENTITY_URL = "http://api:8000/api/v1/factory/site-identity"
@@ -205,4 +205,6 @@ def site_user(request: Request):
     return user
 
 
+# The site app is separate from app.main.app; only it uses site sessions (T6).
+app = create_site_app()
 app.dependency_overrides[current_user] = site_user

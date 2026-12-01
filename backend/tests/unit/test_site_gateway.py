@@ -38,10 +38,7 @@ def gateway(monkeypatch, tmp_path):
     secret.write_bytes(SECRET)
     monkeypatch.setenv("MFG_INTERNAL_IDENTITY_SECRET_FILE", str(secret))
     settings.cache_clear()
-    from app.main import app as main_app
 
-    # Importing site_gateway installs its override on app.main; keep it local to this test.
-    monkeypatch.setattr(main_app, "dependency_overrides", dict(main_app.dependency_overrides))
     from app import site_gateway
 
     clock = Clock()
