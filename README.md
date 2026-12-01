@@ -25,3 +25,16 @@ curl --cacert deploy/secrets/tls/fullchain.pem https://localhost/readyz
 - `approvals.apply` 用飞书返回的审批人 user_id，去匹配 `mfg_users.feishu_user_id`。
 
 审批事件订阅由系统自动完成，不需要手工调用接口。`fetch_definition` 每次刷新都会核对审批定义，但对每个审批代码只订阅一次，订阅成功后写入 `mfg_integration_state` 的 `subscribed.review` 和 `subscribed.release`，`detail` 为审批代码。进程重启后先查这条记录，查到就不再调用订阅接口。审批代码变化后会重新订阅。飞书对重复订阅返回 HTTP 400 和错误码 1390007，系统把它视为已经订阅。这个错误码也用于"已取消订阅"的定义，这种情况下收不到事件，审批结果改由 worker 的补偿查询取回。
+
+## 卡片与审批里的链接
+
+`messages.page_url` 统一生成飞书卡片按钮和审批表单 `detail_url` 中的链接，地址以 `MFG_PUBLIC_BASE_URL` 开头。卡片按钮只接受 https 链接。环境变量 `MFG_LINK_TARGET` 决定路径指向哪一套前端：
+
+| 页面 | 默认（本仓库前端） | `MFG_LINK_TARGET=platform`（现场 8443 主平台） |
+| --- | --- | --- |
+| 归档（待审核、不通过项、驳回卡片，审核审批） | `/archives/{id}` | `/archives/{id}` |
+| 整机（已放行卡片，放行审批） | `/units/{sn}` | `/units/{sn}` |
+| 工位（离线、恢复、版本过低卡片） | `/stations` | `/?view=outgoing&kind=whole&domain=FACTORY`（出厂总览里的「上位机在线共享」） |
+| 集成状态（`alert.*` 告警卡片） | `/admin/integration` | 同上；主平台没有集成状态页面 |
+
+`MFG_DETAIL_LINK_TEMPLATE` 仍可整体包装，例如 `https://gw.example{path}`。

@@ -1,12 +1,11 @@
 import os
 from datetime import UTC, datetime
-from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError
 from app.services.business_db import digest, enqueue, json_value, lock, many, need, one, query
+from app.services.feishu.messages import page_url
 from app.services.production import CATALOG_ROWS, applicable, archive_scope, blocked_in_production
 
 
@@ -300,11 +299,8 @@ def issue(conn, service, tid):
         ),
         "versions": a["client_version"],
         "basis": json_value(task["release_basis"]),
-        "detail_url": settings().public_base_url.rstrip("/")
-        + (
-            "/archives/" + str(a["id"])
-            if task["kind"] == "review"
-            else "/units/" + quote(sn, safe="")
+        "detail_url": (
+            page_url("archive", a["id"]) if task["kind"] == "review" else page_url("unit", sn)
         ),
     }
     if task["kind"] == "review" and not a["feishu_user_id"]:

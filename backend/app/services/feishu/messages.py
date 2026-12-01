@@ -90,18 +90,39 @@ def render_card(kind, context):
     }
 
 
-def link_for(kind, p):
-    if kind.startswith("alert."):
-        path = "/admin/integration"
-    elif kind.startswith("card.station") or kind == "card.version_too_old":
-        path = "/stations"
-    elif kind == "card.released":
-        path = "/units/" + quote(str(p["sn"]), safe="")
+# Factory overview of the Reliability Platform web app (8443). It holds the workstation
+# sharing table and is the closest page for integration alerts, which it has no page for.
+PLATFORM_OVERVIEW = "/?view=outgoing&kind=whole&domain=FACTORY"
+
+
+def page_url(page, ident=None):
+    """Detail link for a page of the configured web front end.
+
+    MFG_LINK_TARGET=platform (site deployment behind 8443) uses the platform's routes;
+    the default keeps this repository's own front-end routes.
+    """
+    platform = os.getenv("MFG_LINK_TARGET", "mfg") == "platform"
+    if page == "archive":
+        path = "/archives/" + quote(str(ident), safe="")
+    elif page == "unit":
+        path = "/units/" + quote(str(ident), safe="")
+    elif page == "stations":
+        path = PLATFORM_OVERVIEW if platform else "/stations"
     else:
-        path = "/archives/" + quote(str(p["archive_id"]), safe="")
+        path = PLATFORM_OVERVIEW if platform else "/admin/integration"
     return os.getenv("MFG_DETAIL_LINK_TEMPLATE", "{public_base}{path}").format(
         public_base=settings().public_base_url.rstrip("/"), path=path
     )
+
+
+def link_for(kind, p):
+    if kind.startswith("alert."):
+        return page_url("integration")
+    if kind.startswith("card.station") or kind == "card.version_too_old":
+        return page_url("stations")
+    if kind == "card.released":
+        return page_url("unit", p["sn"])
+    return page_url("archive", p["archive_id"])
 
 
 def prepare(conn, event, kind, p):
