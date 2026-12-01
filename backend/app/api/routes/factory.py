@@ -9,7 +9,7 @@ from app.core.errors import AppError, ok
 from app.schemas.factory import FactoryRobotHeartbeat, FactoryRobotUpload
 from app.services import results, software
 from app.services.archive_files import publish
-from app.services.business_db import digest, idempotent, json_value, many, one, query
+from app.services.business_db import digest, enqueue, idempotent, json_value, many, one, query
 from app.services.presence_window import (
     LEGACY_TIMEOUT,
     ONLINE_SQL,
@@ -31,6 +31,48 @@ def production_source(kind):
         raise AppError("simulated_not_accepted", "正式环境拒绝模拟来源", 422)
 
 
+def session_workstation(request, claimed):
+    """Return the workstation to record: the session's when it has one (T4).
+
+    Sessions without a workstation (browsers, clients that log in without one) keep using
+    the request body.
+    """
+    bound = getattr(request.state, "workstation", None)
+    if bound and claimed and claimed != bound:
+        raise AppError("workstation_mismatch", "提交的工位编号与登录工位不一致", 409)
+    return bound or claimed
+
+
+def bind_installation(conn, source, installation, user):
+    """Bind the workstation number to the first installation reporting it.
+
+    Returns False and queues an alert when another installation already holds the number.
+    """
+    results.station(conn, source, user["id"])
+    row = one(
+        conn,
+        "SELECT installation_id FROM mfg_stations WHERE source_id=:source FOR UPDATE",
+        source=source,
+    )
+    if row["installation_id"] is None:
+        query(
+            conn,
+            "UPDATE mfg_stations SET installation_id=:inst WHERE source_id=:source",
+            inst=installation,
+            source=source,
+        )
+        return True
+    if row["installation_id"] == installation:
+        return True
+    enqueue(
+        conn,
+        "alert.workstation_taken",
+        f"workstation-taken:{source}:{installation}",
+        {"target": source, "reason": "另一台上位机使用了已绑定的工位编号 " + source},
+    )
+    return False
+
+
 @router.post(ARCHIVES + "/partial", status_code=201)
 @router.post(ARCHIVES, status_code=201)
 async def upload(
@@ -42,6 +84,7 @@ async def upload(
     }:
         raise AppError("invalid_content_type", "需要 CSV 原件", 415)
     production_source(p.source_kind)
+    session_workstation(request, p.source_id)
     partial = request.url.path.endswith("/partial")
     raw = await bounded_body(request, MAX_CSV_BYTES)
     version = request.headers.get("X-RP1-Client-Version")
@@ -243,7 +286,12 @@ def presence(conn, source, installation, name, payload, user, version, kind):
 
 @router.put("/whole-machine/presence/{installation_id}")
 def native_presence(installation_id: UUID, p: NativePresence, request: Request, user: Operator):
-    source = p.source_id or getattr(request.state, "workstation", None) or p.station_name
+    source = session_workstation(request, p.source_id) or p.station_name
+    # Commit the binding (or the alert) before answering, so a 409 still leaves the alert.
+    with request.app.state.engine.begin() as conn:
+        bound = bind_installation(conn, source, str(installation_id), user)
+    if not bound:
+        raise AppError("workstation_taken", "该工位编号已被另一台上位机使用", 409)
     with request.app.state.engine.begin() as conn:
         return presence(
             conn,

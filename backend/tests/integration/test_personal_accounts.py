@@ -55,7 +55,8 @@ def test_personal_accounts_bind_legacy_and_attribute_upload(
         pytest.fail("password flow contacted Feishu")
 
     monkeypatch.setattr(app.state.feishu, "request", no_external)
-    login_body = {"username": "PERSON.01", "password": password, "workstation": "test-station"}
+    # The session workstation must match the uploaded source (T4); the export is from PC-01.
+    login_body = {"username": "PERSON.01", "password": password, "workstation": "PC-01"}
     assert (
         other.post(
             AUTH + "/login", json=login_body, headers={"Origin": "https://different.invalid"}

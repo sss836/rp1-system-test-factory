@@ -1,4 +1,6 @@
 """Same-origin site deployment. Site sessions own identity and authorization on every request."""
+from datetime import datetime
+
 import httpx
 from fastapi import Request
 
@@ -24,6 +26,13 @@ def site_user(request: Request):
     if response.status_code != 200:
         raise AppError("identity_unavailable", "工厂账号服务暂不可用", 503)
     user = response.json()["data"]
+    # The site session decides the workstation; request bodies must agree with it (T4).
+    request.state.workstation = user.get("workstation") or None
+    try:
+        expires = user.get("expires_at")
+        request.state.session_expires = datetime.fromisoformat(expires) if expires else None
+    except (TypeError, ValueError) as exc:
+        raise AppError("identity_unavailable", "工厂账号服务暂不可用", 503) from exc
     if method == "POST":
         # Only create an author reference. The site remains the authority for all grants.
         with request.app.state.engine.begin() as conn:
