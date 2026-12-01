@@ -125,25 +125,25 @@ def test_site_user_copies_workstation_and_expiry(monkeypatch):
     monkeypatch.setattr(main_app, "dependency_overrides", dict(main_app.dependency_overrides))
     from app import site_gateway
 
-    real = httpx.Client
+    # Reads are cached per session since T5; start each case from an empty cache.
+    monkeypatch.setattr(site_gateway, "_cache", type(site_gateway._cache)())
 
     def identity(body):
         def handler(request):
             return httpx.Response(200, json={"data": body})
 
+        site_gateway._cache.clear()
         monkeypatch.setattr(
-            site_gateway.httpx,
-            "Client",
-            lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+            site_gateway, "client", httpx.Client(transport=httpx.MockTransport(handler))
         )
 
     request = Request({"type": "http", "method": "GET", "headers": [(b"cookie", b"rp1_session=t")]})
-    identity({"id": str(uuid4()), "name": "n", "workstation": "PC-01",
+    identity({"id": str(uuid4()), "name": "n", "mfg_roles": [], "workstation": "PC-01",
               "expires_at": "2026-12-01T12:00:00+00:00"})
     site_gateway.site_user(request)
     assert request.state.workstation == "PC-01"
     assert request.state.session_expires == datetime(2026, 12, 1, 12, tzinfo=UTC)
-    identity({"id": str(uuid4()), "name": "n", "expires_at": "not-a-time"})
+    identity({"id": str(uuid4()), "name": "n", "mfg_roles": [], "expires_at": "not-a-time"})
     with pytest.raises(AppError) as raised:
         site_gateway.site_user(request)
     assert raised.value.status == 503

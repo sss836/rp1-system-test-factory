@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     release_public_key_file: Path = Path("/run/secrets/mfg_release_public_key.pem")
     release_targets: str = "ubuntu 24.04 amd64"
     bootstrap_admins: str = ""
+    # Shared HMAC secret for the platform reader's X-RP1-Internal-Identity (site mode only).
+    internal_identity_secret_file: Path | None = None
     env: Literal["dev", "test", "prod"] = "dev"
 
     @model_validator(mode="after")
