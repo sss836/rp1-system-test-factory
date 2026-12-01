@@ -194,3 +194,23 @@ def test_assertion_without_configured_secret_is_rejected(gateway, monkeypatch):
     with pytest.raises(AppError) as raised:
         site_gateway.site_user(request(headers=[(site_gateway.ASSERTION_HEADER, sign(claims))]))
     assert raised.value.status == 401 and state.calls == []
+
+
+def test_concurrent_misses_for_one_session_call_the_platform_once(gateway):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    site_gateway, state, _ = gateway
+    release = threading.Event()
+
+    def slow(request):
+        release.wait(5)
+        return httpx.Response(200, json={"data": USER})
+
+    state.answer = slow
+    with ThreadPoolExecutor(10) as pool:
+        futures = [pool.submit(site_gateway.site_user, request()) for _ in range(10)]
+        release.set()
+        assert all(f.result()["id"] == USER["id"] for f in futures)
+    assert len(state.calls) == 1
+    assert site_gateway._inflight == {}

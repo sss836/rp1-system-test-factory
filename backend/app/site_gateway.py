@@ -39,6 +39,8 @@ ASSERTION_SKEW = 5
 client = httpx.Client(trust_env=False, timeout=5)
 _cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 _cache_lock = Lock()
+# One upstream call per session key at a time; concurrent misses wait for it.
+_inflight: dict[str, Lock] = {}
 log = logging.getLogger("mfg.site_gateway")
 
 
@@ -65,6 +67,26 @@ def remember(key, user):
         _cache.move_to_end(key)
         while len(_cache) > CACHE_LIMIT:
             _cache.popitem(last=False)
+
+
+def cached_read(key, fetch):
+    """Return the cached identity, fetching it once even when many reads miss together."""
+    user = cached(key)
+    if user is not None:
+        return user
+    with _cache_lock:
+        flight = _inflight.setdefault(key, Lock())
+    try:
+        with flight:
+            user = cached(key)
+            if user is None:
+                user = fetch()
+                remember(key, user)
+            return user
+    finally:
+        with _cache_lock:
+            if _inflight.get(key) is flight and not flight.locked():
+                del _inflight[key]
 
 
 def valid_identity(user):
@@ -163,11 +185,10 @@ def site_user(request: Request):
         raise AppError("login_required", "请先登录大屏", 401)
     read = request.method in {"GET", "HEAD"}
     key = hashlib.sha256(cookies["rp1_session"].encode()).hexdigest()
-    user = cached(key) if read else None
-    if user is None:
-        user = ask_platform(request, cookies, "GET" if read else "POST")
-        if read:
-            remember(key, user)
+    if read:
+        user = cached_read(key, lambda: ask_platform(request, cookies, "GET"))
+    else:
+        user = ask_platform(request, cookies, "POST")
     # The site session decides the workstation; request bodies must agree with it (T4).
     request.state.workstation = user.get("workstation") or None
     try:
