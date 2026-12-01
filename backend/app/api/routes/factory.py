@@ -2,7 +2,6 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from app.services.presence_window import LEGACY_TIMEOUT, ONLINE_SQL, SHARING_INTERVAL, SHARING_TIMEOUT
 from app.api.routes.access import Key, Operator, Reader, bounded_body
 from app.config import settings
 from app.core.audit import audit
@@ -11,6 +10,12 @@ from app.schemas.factory import FactoryRobotHeartbeat, FactoryRobotUpload
 from app.services import results, software
 from app.services.archive_files import publish
 from app.services.business_db import digest, idempotent, json_value, many, one, query
+from app.services.presence_window import (
+    LEGACY_TIMEOUT,
+    ONLINE_SQL,
+    SHARING_INTERVAL,
+    SHARING_TIMEOUT,
+)
 from app.services.result_csv import MAX_CSV_BYTES
 from app.services.trace import MAX_TRACE_BYTES, validate_trace
 from fastapi import APIRouter, Query, Request, Response

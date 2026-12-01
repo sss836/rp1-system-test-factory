@@ -14,6 +14,9 @@ from app.services.feishu.approval import ApprovalService
 from app.services.production import recompute
 from sqlalchemy import create_engine
 
+MAX_ATTEMPTS = 10
+log = logging.getLogger("mfg.worker")
+
 KINDS = [
     "message.deliver",
     "message.alert",
@@ -79,89 +82,184 @@ def definition_status(conn, label, value):
     )
 
 
-def run_one(engine, service=None):
+def backoff(attempts):
+    return min(1800, 2**attempts)
+
+
+def mark_task_error(conn, task, error, failed):
+    query(
+        conn,
+        """UPDATE mfg_approval_tasks SET last_error=:err,state=CASE WHEN :failed AND state='PENDING_CREATE'
+        THEN 'FAILED' ELSE state END,updated_at=now() WHERE id=:id""",
+        err=error,
+        failed=failed,
+        id=task,
+    )
+
+
+def record_crash(engine, event, exc):
+    """Record a failure in a new transaction after the handler's work was rolled back.
+
+    Only the AppError code or the exception type name is stored: messages and stack
+    traces can carry SQL parameters or payload data.
+    """
+    error = exc.code if isinstance(exc, AppError) else type(exc).__name__
+    attempts = event["attempts"] + 1
+    failed = attempts >= MAX_ATTEMPTS
+    payload = event["payload"] if isinstance(event["payload"], dict) else {}
+    task = payload.get("task_id")
     with engine.begin() as conn:
-        e = one(
+        # The row lock ended with the rolled-back transaction; skip if another worker already moved on.
+        updated = query(
             conn,
-            """SELECT * FROM mfg_outbox WHERE (kind=ANY(:kinds) OR kind LIKE 'card.%' OR kind LIKE 'alert.%') AND done_at IS NULL AND failed_at IS NULL AND next_at<=now()
-            ORDER BY (kind='unit.recompute') DESC,id FOR UPDATE SKIP LOCKED LIMIT 1""",
-            kinds=KINDS,
-        )
-        if not e:
-            return False
-        try:
-            handle(conn, service or approval_service(), e)
-        except AppError as exc:
-            attempts = e["attempts"] + (exc.code != "rate_window_full")
-            failed = attempts >= 10
-            delay = 60 if exc.code == "rate_window_full" else min(1800, 2**attempts)
-            query(
+            """UPDATE mfg_outbox SET attempts=:n,last_error=:err,next_at=now()+make_interval(secs=>:delay),
+            failed_at=CASE WHEN :failed THEN now() END
+            WHERE id=:id AND attempts=:prev AND done_at IS NULL AND failed_at IS NULL""",
+            id=event["id"],
+            prev=event["attempts"],
+            n=attempts,
+            err=error,
+            delay=backoff(attempts),
+            failed=failed,
+        ).rowcount
+        if not updated:
+            return
+        if task:
+            mark_task_error(conn, task, error, failed)
+        # A failed alert.* event does not raise another alert, so alerts cannot chain; the log line remains.
+        if failed and not event["kind"].startswith("alert."):
+            details = {"event": event["kind"], "sn": payload.get("sn"), "task_id": task, "error": error}
+            enqueue(
                 conn,
-                """UPDATE mfg_outbox SET attempts=:n,last_error=:err,next_at=now()+make_interval(secs=>:delay),
-                failed_at=CASE WHEN :failed THEN now() END WHERE id=:id""",
-                id=e["id"],
-                n=attempts,
-                err=exc.code,
-                delay=delay,
-                failed=failed,
+                "alert.worker_task_failed",
+                f"error:{event['id']}:{error}",
+                {key: value for key, value in details.items() if value},
             )
-            task = e["payload"].get("task_id")
-            if task:
-                query(
-                    conn,
-                    """UPDATE mfg_approval_tasks SET last_error=:err,state=CASE WHEN :failed AND state='PENDING_CREATE'
-                    THEN 'FAILED' ELSE state END,updated_at=now() WHERE id=:id""",
-                    err=exc.code,
-                    failed=failed,
-                    id=task,
-                )
-            if failed or exc.code in {
-                "approval_definition_mismatch",
-                "approval_definition_unconfigured",
-                "approval_initiator_missing",
-            }:
-                enqueue(
-                    conn,
-                    "alert." + exc.code,
-                    f"error:{e['id']}:{exc.code}",
-                    {"event": e["kind"], "task_id": task},
-                )
+    log.warning(
+        "worker.task_crashed id=%s kind=%s error=%s attempts=%s failed=%s",
+        event["id"],
+        event["kind"],
+        error,
+        attempts,
+        failed,
+    )
+
+
+def run_one(engine, service=None):
+    e = None
+    try:
+        with engine.begin() as conn:
+            e = one(
+                conn,
+                """SELECT * FROM mfg_outbox WHERE (kind=ANY(:kinds) OR kind LIKE 'card.%' OR kind LIKE 'alert.%') AND done_at IS NULL AND failed_at IS NULL AND next_at<=now()
+                ORDER BY (kind='unit.recompute') DESC,id FOR UPDATE SKIP LOCKED LIMIT 1""",
+                kinds=KINDS,
+            )
+            if not e:
+                return False
+            process_outbox(conn, service, e)
             return True
+    except Exception as exc:
+        if e is None:
+            raise
+        record_crash(engine, e, exc)
+        return True
+
+
+def process_outbox(conn, service, e):
+    """Run one claimed outbox event; AppError is recorded in the same transaction as before."""
+    try:
+        handle(conn, service or approval_service(), e)
+    except AppError as exc:
+        attempts = e["attempts"] + (exc.code != "rate_window_full")
+        failed = attempts >= MAX_ATTEMPTS
+        delay = 60 if exc.code == "rate_window_full" else backoff(attempts)
         query(
             conn,
-            "UPDATE mfg_outbox SET done_at=now(),last_error=NULL WHERE id=:id AND failed_at IS NULL",
+            """UPDATE mfg_outbox SET attempts=:n,last_error=:err,next_at=now()+make_interval(secs=>:delay),
+            failed_at=CASE WHEN :failed THEN now() END WHERE id=:id""",
             id=e["id"],
+            n=attempts,
+            err=exc.code,
+            delay=delay,
+            failed=failed,
         )
-        return True
+        task = e["payload"].get("task_id")
+        if task:
+            mark_task_error(conn, task, exc.code, failed)
+        if failed or exc.code in {
+            "approval_definition_mismatch",
+            "approval_definition_unconfigured",
+            "approval_initiator_missing",
+        }:
+            enqueue(
+                conn,
+                "alert." + exc.code,
+                f"error:{e['id']}:{exc.code}",
+                {"event": e["kind"], "task_id": task},
+            )
+        return
+    query(
+        conn,
+        "UPDATE mfg_outbox SET done_at=now(),last_error=NULL WHERE id=:id AND failed_at IS NULL",
+        id=e["id"],
+    )
+
+
+def inbox_backoff(attempts):
+    return min(1800, 2 ** min(11, attempts))
 
 
 def inbox_one(engine, service):
-    with engine.begin() as conn:
-        e = one(
-            conn,
-            """SELECT * FROM mfg_feishu_inbox WHERE processed_at IS NULL AND next_at<=now() ORDER BY received_at
-            FOR UPDATE SKIP LOCKED LIMIT 1""",
-        )
-        if not e:
-            return False
-        try:
-            approvals.apply(conn, service, e["payload"]["instance_code"])
-        except AppError as exc:
+    e = None
+    try:
+        with engine.begin() as conn:
+            e = one(
+                conn,
+                """SELECT * FROM mfg_feishu_inbox WHERE processed_at IS NULL AND next_at<=now() ORDER BY received_at
+                FOR UPDATE SKIP LOCKED LIMIT 1""",
+            )
+            if not e:
+                return False
+            process_inbox(conn, service, e)
+            return True
+    except Exception as exc:
+        if e is None:
+            raise
+        # Same rule as the outbox: roll back the handler, then record only the type name.
+        error = type(exc).__name__
+        with engine.begin() as conn:
             query(
                 conn,
                 """UPDATE mfg_feishu_inbox SET attempts=attempts+1,next_at=now()+make_interval(secs=>:d),error=:err
-                WHERE event_id=:id""",
+                WHERE event_id=:id AND attempts=:prev AND processed_at IS NULL""",
                 id=e["event_id"],
-                d=min(1800, 2 ** min(11, e["attempts"] + 1)),
-                err=exc.code,
+                prev=e["attempts"],
+                d=inbox_backoff(e["attempts"] + 1),
+                err=error,
             )
-            return True
+        log.warning("worker.inbox_crashed event=%s error=%s", e["event_id"], error)
+        return True
+
+
+def process_inbox(conn, service, e):
+    try:
+        approvals.apply(conn, service, e["payload"]["instance_code"])
+    except AppError as exc:
         query(
             conn,
-            "UPDATE mfg_feishu_inbox SET processed_at=now(),error=NULL WHERE event_id=:id",
+            """UPDATE mfg_feishu_inbox SET attempts=attempts+1,next_at=now()+make_interval(secs=>:d),error=:err
+            WHERE event_id=:id""",
             id=e["event_id"],
+            d=inbox_backoff(e["attempts"] + 1),
+            err=exc.code,
         )
-        return True
+        return
+    query(
+        conn,
+        "UPDATE mfg_feishu_inbox SET processed_at=now(),error=NULL WHERE event_id=:id",
+        id=e["event_id"],
+    )
 
 
 def schedule(conn):
@@ -214,19 +312,27 @@ def main():
             )
     try:
         while not stopped.is_set():
-            try:
-                with engine.begin() as conn:
-                    schedule(conn)
-                    alerts.detect(conn)
-                handled = run_one(engine, service)
-                received = inbox_one(engine, service)
-                if handled or received:
-                    continue
-            except Exception:
-                logging.getLogger("mfg.worker").exception("worker.tick_failure")
-            stopped.wait(1)
+            if not tick(engine, service):
+                stopped.wait(1)
     finally:
         engine.dispose()
+
+
+def tick(engine, service):
+    """Run one loop pass. Each phase fails on its own so a broken scan cannot block the queues."""
+    try:
+        with engine.begin() as conn:
+            schedule(conn)
+            alerts.detect(conn)
+    except Exception:
+        log.exception("worker.schedule_failure")
+    busy = False
+    for step in (run_one, inbox_one):
+        try:
+            busy = step(engine, service) or busy
+        except Exception:
+            log.exception("worker.tick_failure")
+    return busy
 
 
 if __name__ == "__main__":

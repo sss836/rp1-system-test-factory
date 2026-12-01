@@ -3,22 +3,29 @@ import logging
 import signal
 from threading import Event
 
-from sqlalchemy import create_engine
-
 from app.config import settings
 from app.core.logging import configure
 from app.services.business_db import one, query
-from app.workers.mfg_worker import handle
+from app.workers.mfg_worker import handle, record_crash
+from sqlalchemy import create_engine
 
 
 def project_one(engine):
-    with engine.begin() as conn:
-        event = one(conn, """SELECT * FROM mfg_outbox WHERE kind='unit.recompute' AND done_at IS NULL
-            AND failed_at IS NULL AND next_at<=now() ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1""")
+    event = None
+    try:
+        with engine.begin() as conn:
+            event = one(conn, """SELECT * FROM mfg_outbox WHERE kind='unit.recompute' AND done_at IS NULL
+                AND failed_at IS NULL AND next_at<=now() ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1""")
+            if event is None:
+                return False
+            handle(conn, None, event)
+            query(conn, "UPDATE mfg_outbox SET done_at=now() WHERE id=:id", id=event["id"])
+            return True
+    except Exception as exc:
         if event is None:
-            return False
-        handle(conn, None, event)
-        query(conn, "UPDATE mfg_outbox SET done_at=now() WHERE id=:id", id=event["id"])
+            raise
+        # Back off the failing projection so later units are still projected.
+        record_crash(engine, event, exc)
         return True
 
 
