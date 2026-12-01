@@ -6,9 +6,34 @@ from app.core.errors import AppError
 
 
 class FeishuError(AppError):
-    def __init__(self, response_status=None):
+    """A failed Feishu call.
+
+    ``feishu_code`` and ``feishu_msg`` come from the response body only; the request
+    body and credentials are never kept. ``code`` stays the stable AppError code.
+    """
+
+    def __init__(self, response_status=None, feishu_code=None, feishu_msg=None):
         self.response_status = response_status
+        self.feishu_code = feishu_code
+        self.feishu_msg = feishu_msg
         super().__init__("feishu_unavailable", "飞书请求未完成，请重试", 502)
+
+
+def feishu_error(res, data=None):
+    if data is None:
+        try:
+            data = res.json()
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        return FeishuError(res.status_code)
+    code = data.get("code")
+    msg = data.get("msg")
+    return FeishuError(
+        res.status_code,
+        code if isinstance(code, int) and not isinstance(code, bool) else None,
+        msg[:200] if isinstance(msg, str) else None,
+    )
 
 
 class FeishuClient:
@@ -38,9 +63,9 @@ class FeishuClient:
                         and not data.get("error")
                     ):
                         return data
-                    raise FeishuError()
+                    raise feishu_error(res, data)
                 if res.status_code < 500 and res.status_code != 429:
-                    raise FeishuError(res.status_code)
+                    raise feishu_error(res)
             if attempt + 1 < retry_attempts:
                 time.sleep(0.1 * 2**attempt)
         raise FeishuError()

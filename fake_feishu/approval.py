@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -14,6 +15,14 @@ instances = {}
 events = []
 by_uuid = {}
 faults = set()
+subscriptions = set()
+# Calls per approval code, so tests can tell whether the platform subscribed again.
+subscribe_calls = []
+
+
+def feishu_error(status, code, msg):
+    """Error shape returned by the real open platform: HTTP 4xx with code/msg in the body."""
+    return JSONResponse({"code": code, "msg": msg, "data": {}}, status_code=status)
 
 
 @router.put("/_fake/faults/{kind}")
@@ -64,6 +73,11 @@ def definition(code: str):
 @router.post("/open-apis/approval/v4/approvals/{code}/subscribe")
 def subscribe(code: str):
     definition(code)
+    subscribe_calls.append(code)
+    # One subscription per app and definition; repeats fail like the real API.
+    if code in subscriptions:
+        return feishu_error(400, 1390007, "subscription existed")
+    subscriptions.add(code)
     return {"code": 0, "data": {}}
 
 
@@ -109,7 +123,10 @@ def decision(instance, status, user, comment):
 
 
 @router.post("/open-apis/approval/v4/instances/cancel")
-def cancel(payload: dict):
+def cancel(payload: dict, user_id_type: str = "open_id"):
+    # The real API defaults to open_id; a tenant user_id sent without user_id_type is rejected.
+    if user_id_type != "user_id" or str(payload.get("user_id", "")).startswith("ou_"):
+        return feishu_error(400, 1390001, "param is invalid")
     return decision(payload["instance_code"], "CANCELED", payload["user_id"], "")
 
 

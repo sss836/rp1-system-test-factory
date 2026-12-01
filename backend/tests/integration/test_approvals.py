@@ -29,11 +29,18 @@ def remote(monkeypatch, business_app):
     fake_state.instances.clear()
     fake_state.by_uuid.clear()
     fake_state.faults.clear()
+    fake_state.subscriptions.clear()
+    fake_state.subscribe_calls.clear()
     with TestClient(fake) as client:
-        service = ApprovalService()
-        service.api.client.close()
-        service.api.client = client
-        yield service, client, FakeEventSource(client)
+        yield connected(client), client, FakeEventSource(client)
+
+
+def connected(client):
+    """A new ApprovalService, as after a process restart, talking to the fake platform."""
+    service = ApprovalService()
+    service.api.client.close()
+    service.api.client = client
+    return service
 
 
 def upload(client, export, all_pass=True):
@@ -580,3 +587,79 @@ def test_non_feishu_person_submits_and_backend_creates_approval(
     form = {f["id"]: f["value"] for f in json.loads(instance["form"])}
     assert "新测试员" in form["widget_summary"]
     assert native.get(ARCHIVES + "/" + archive).json()["data"]["submitted_by"] == uid
+
+
+def export_for(sample_export, sn):
+    meta, raw, trace = sample_export
+    return meta, raw.replace(b"000Syn", sn.encode()), trace
+
+
+def subscribed(engine):
+    with engine.connect() as conn:
+        return one(conn, "SELECT detail FROM mfg_integration_state WHERE name='subscribed.review'")
+
+
+@pytest.mark.parametrize("already_subscribed", [False, True])
+def test_subscription_is_made_once_and_survives_restart(
+    business_app, sample_export, remote, already_subscribed
+):
+    """T10: first subscription, an existing one (HTTP 400 / 1390007) and a restarted process."""
+    client, app, login = business_app
+    login("MFG_OPERATOR")
+    service, external, _ = remote
+    engine = app.state.engine
+    code = service.code("review")
+    if already_subscribed:
+        # Subscribed earlier, e.g. by hand in the API console or by a previous release.
+        fake_state.subscriptions.add(code)
+    upload(client, export_for(sample_export, "000T10a"))
+    drain(engine, service)
+    assert task(engine, "review")["state"] == "PENDING"
+    assert fake_state.subscribe_calls == [code]
+    assert subscribed(engine) == {"detail": code}
+
+    # The fake answers a repeat exactly like Feishu.
+    repeat = external.post("/open-apis/approval/v4/approvals/" + code + "/subscribe")
+    assert repeat.status_code == 400 and repeat.json()["code"] == 1390007
+    fake_state.subscribe_calls.clear()
+
+    # A restarted process has no in-memory expiry and reads the stored subscription.
+    restarted = connected(external)
+    upload(client, export_for(sample_export, "000T10b"))
+    drain(engine, restarted)
+    latest = task(engine, "review")
+    assert latest["sn"] == "000T10b" and latest["state"] == "PENDING"
+    assert fake_state.subscribe_calls == []
+    assert len(fake_state.instances) == 2
+
+
+def test_feishu_error_keeps_code_and_message_only(remote):
+    from app.services.feishu.client import FeishuError
+
+    service, _, _ = remote
+    code = service.code("review")
+    service.call("POST", "approvals/" + code + "/subscribe")
+    with pytest.raises(FeishuError) as raised:
+        service.call("POST", "approvals/" + code + "/subscribe")
+    exc = raised.value
+    assert (exc.code, exc.response_status) == ("feishu_unavailable", 400)
+    assert (exc.feishu_code, exc.feishu_msg) == (1390007, "subscription existed")
+    assert "test-app" not in repr(vars(exc)) and "Bearer" not in repr(vars(exc))
+
+
+def test_cancel_uses_tenant_user_id(business_app, sample_export, remote):
+    client, app, login = business_app
+    login("MFG_OPERATOR")
+    service, _, _ = remote
+    engine = app.state.engine
+    upload(client, sample_export)
+    drain(engine, service)
+    old = task(engine, "review")
+    upload(client, sample_export)
+    drain(engine, service)
+    cancelled = fake_state.instances[old["instance_code"]]
+    assert cancelled["status"] == "CANCELED"
+    assert cancelled["task_list"][0]["user_id"] == cancelled["user_id"]
+    with engine.connect() as conn:
+        row = one(conn, "SELECT state,last_error FROM mfg_approval_tasks WHERE id=:id", id=old["id"])
+    assert row == {"state": "SUPERSEDED", "last_error": None}

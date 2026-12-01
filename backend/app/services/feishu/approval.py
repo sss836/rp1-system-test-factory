@@ -7,7 +7,11 @@ from urllib.parse import quote
 
 from app.config import settings
 from app.core.errors import AppError
-from app.services.feishu.client import FeishuClient
+from app.services.business_db import one, query
+from app.services.feishu.client import FeishuClient, FeishuError
+
+# Feishu answers a repeated subscribe with HTTP 400 and this code ("subscription existed").
+SUBSCRIPTION_EXISTED = 1390007
 
 
 class ApprovalService:
@@ -36,7 +40,7 @@ class ApprovalService:
             raise AppError("approval_definition_unconfigured", "审批定义未配置", 503)
         return code
 
-    def fetch_definition(self, kind):
+    def fetch_definition(self, kind, conn=None):
         code = self.code(kind)
         if self.expires.get(code, 0) > monotonic():
             return
@@ -54,11 +58,37 @@ class ApprovalService:
         ):
             logging.getLogger("mfg.approval").error("approval.definition_mismatch")
             raise AppError("approval_definition_mismatch", "审批控件与映射不符", 503)
-        self.call("POST", endpoint + "/subscribe")
+        self.subscribe(kind, code, conn)
         self.expires[code] = monotonic() + 600
 
-    def create_instance(self, kind, initiator, values, task_id):
-        self.fetch_definition(kind)
+    def subscribe(self, kind, code, conn=None):
+        """Subscribe once per approval code; the result survives restarts in mfg_integration_state."""
+        name = "subscribed." + kind
+        if conn is not None and one(
+            conn,
+            "SELECT 1 AS done FROM mfg_integration_state WHERE name=:name AND detail=:code",
+            name=name,
+            code=code,
+        ):
+            return
+        try:
+            self.call("POST", "approvals/" + quote(code, safe="") + "/subscribe")
+        except FeishuError as exc:
+            # 1390007 also covers a definition whose subscription was cancelled; polling still
+            # recovers decisions in that case.
+            if exc.feishu_code != SUBSCRIPTION_EXISTED:
+                raise
+        if conn is not None:
+            query(
+                conn,
+                """INSERT INTO mfg_integration_state(name,detail) VALUES(:name,:code) ON CONFLICT(name)
+                DO UPDATE SET at=now(),detail=excluded.detail""",
+                name=name,
+                code=code,
+            )
+
+    def create_instance(self, kind, initiator, values, task_id, conn=None):
+        self.fetch_definition(kind, conn)
         form = []
         for field, widget in self.forms[kind]["fields"].items():
             s = str(values.get(field) or "—")
@@ -84,9 +114,11 @@ class ApprovalService:
         return self.call("GET", "instances/" + quote(instance, safe=""))
 
     def cancel_instance(self, task, initiator):
+        # The cancel API reads body.user_id as open_id unless told otherwise; initiators are user_id.
         return self.call(
             "POST",
             "instances/cancel",
+            params={"user_id_type": "user_id"},
             json={
                 "approval_code": task["approval_code"],
                 "instance_code": task["instance_code"],

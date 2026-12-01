@@ -313,7 +313,7 @@ def issue(conn, service, tid):
         field = "summary" if task["kind"] == "review" else "basis"
         ctx[field] = "【模拟数据 simulated】" + ctx[field]
     take_slot(conn, "approval_create", 90)
-    instance = service.create_instance(task["kind"], initiator, ctx, tid)
+    instance = service.create_instance(task["kind"], initiator, ctx, tid, conn=conn)
     query(
         conn,
         "UPDATE mfg_approval_tasks SET approval_code=:code,instance_code=:instance,state='PENDING',updated_at=now(),last_error=NULL WHERE id=:id",

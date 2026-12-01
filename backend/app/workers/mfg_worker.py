@@ -65,7 +65,7 @@ def handle(conn, service, event):
     elif kind == "approval.definition":
         label = "definition." + p["kind"]
         try:
-            service.fetch_definition(p["kind"])
+            service.fetch_definition(p["kind"], conn)
         except AppError as exc:
             definition_status(conn, label, exc.code)
             raise
