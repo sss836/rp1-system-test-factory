@@ -6,6 +6,7 @@ from time import sleep
 import httpx
 from app.config import settings
 from app.core.logging import configure
+from app.core.schema_version import require_current
 from app.services.business_db import json_value, query
 from sqlalchemy import create_engine
 
@@ -88,6 +89,7 @@ def main():
     cfg = settings()
     configure(cfg)
     engine = create_engine(cfg.database_url.get_secret_value(), pool_pre_ping=True)
+    require_current(engine, logging.getLogger("mfg.connector"))
     fake = os.getenv("MFG_FEISHU_EVENT_SOURCE") == "fake" and cfg.env != "prod"
     try:
         while True:

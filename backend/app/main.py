@@ -1,4 +1,5 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -13,7 +14,12 @@ from app.api.routes.business import router as business_router
 from app.config import settings
 from app.core.errors import AppError, error_response, ok
 from app.core.logging import configure
+from app.core.schema_version import mismatch
 from app.services.feishu.client import FeishuClient
+
+# Requests that still answer while the database revision does not match this build.
+SCHEMA_EXEMPT = {"/healthz", "/readyz"}
+SCHEMA_RECHECK_SECONDS = 10
 
 
 @asynccontextmanager
@@ -24,6 +30,8 @@ async def lifespan(app):
         cfg.database_url.get_secret_value(), pool_pre_ping=True, hide_parameters=True
     )
     app.state.feishu = FeishuClient(cfg)
+    app.state.schema_problem = None
+    app.state.schema_checked = None
     try:
         yield
     finally:
@@ -31,8 +39,38 @@ async def lifespan(app):
         app.state.engine.dispose()
 
 
+def schema_problem(app):
+    """None once the database revision matches; rechecked every few seconds until then."""
+    state = app.state
+    now = time.monotonic()
+    if state.schema_checked == "ok":
+        return None
+    if state.schema_checked is not None and now - state.schema_checked < SCHEMA_RECHECK_SECONDS:
+        return state.schema_problem
+    try:
+        problem = mismatch(state.engine)
+    except SQLAlchemyError as exc:
+        raise AppError("database_unavailable", "数据库暂不可用", 503) from exc
+    if problem:
+        logging.getLogger("mfg.api").error(
+            "api.schema_mismatch expected=%s actual=%s", problem["expected"], problem["actual"]
+        )
+    state.schema_problem = problem
+    state.schema_checked = "ok" if problem is None else now
+    return problem
+
+
 async def request_id(request: Request, call_next):
     request.state.request_id = uuid4().hex
+    if request.url.path not in SCHEMA_EXEMPT:
+        try:
+            problem = schema_problem(request.app)
+        except AppError as exc:
+            problem = {"message": exc.message}
+        if problem:
+            response = error_response(request, "schema_mismatch", problem["message"], 503)
+            response.headers["X-Request-ID"] = request.state.request_id
+            return response
     response = await call_next(request)
     response.headers["X-Request-ID"] = request.state.request_id
     return response
@@ -67,6 +105,9 @@ def ready(request: Request):
             conn.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         raise AppError("database_unavailable", "数据库暂不可用", 503) from exc
+    problem = schema_problem(request.app)
+    if problem:
+        raise AppError("schema_mismatch", problem["message"], 503)
     return ok({"status": "ready"})
 
 

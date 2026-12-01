@@ -7,6 +7,7 @@ from threading import Event
 from app.config import settings
 from app.core.errors import AppError
 from app.core.logging import configure
+from app.core.schema_version import require_current
 from app.services import alerts, approvals
 from app.services.business_db import enqueue, one, query
 from app.services.feishu import messages
@@ -290,6 +291,8 @@ def main():
         signal.signal(s, lambda *_: stopped.set())
     engine = create_engine(settings().database_url.get_secret_value(), pool_pre_ping=True)
     configure(settings())
+    # Never migrate on start; refuse to run against another schema revision.
+    require_current(engine, log)
     service = approval_service()
     with engine.begin() as conn:
         # Repair cached states created before model and provenance scoped aggregation.
