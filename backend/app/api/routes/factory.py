@@ -10,16 +10,11 @@ from app.schemas.factory import FactoryRobotHeartbeat, FactoryRobotUpload
 from app.services import results, software
 from app.services.archive_files import publish
 from app.services.business_db import digest, enqueue, idempotent, json_value, many, one, query
-from app.services.presence_window import (
-    LEGACY_TIMEOUT,
-    ONLINE_SQL,
-    SHARING_INTERVAL,
-    SHARING_TIMEOUT,
-)
+from app.services.presence_window import MAX_INTERVAL, MIN_INTERVAL, ONLINE_SQL, timeout_for
 from app.services.result_csv import MAX_CSV_BYTES
 from app.services.trace import MAX_TRACE_BYTES, validate_trace
 from fastapi import APIRouter, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
@@ -237,16 +232,20 @@ def review(uid: UUID, user: Reader):
 
 class NativeRobot(BaseModel):
     robot_id: str = Field(min_length=1, max_length=128)
-    online: bool
+    online: StrictBool
     model: Literal["24轴", "28轴"] | None = None
     asset_id: str | int | None = None
     run: dict | None = None
 
 
 class NativePresence(BaseModel):
+    """Contract: docs/contracts/whole-machine-presence.schema.json (keep both in step)."""
+
     station_name: str = Field(min_length=1, max_length=128)
     source_id: str | None = Field(default=None, max_length=100)
-    sharing_interval_seconds: Literal[300] | None = None
+    sharing_interval_seconds: StrictInt | None = Field(
+        default=None, ge=MIN_INTERVAL, le=MAX_INTERVAL
+    )
     robots: list[NativeRobot] = Field(max_length=32)
     software_version: str | None = Field(default=None, max_length=128)
     workstation_type: str | None = Field(default=None, max_length=64)
@@ -255,15 +254,18 @@ class NativePresence(BaseModel):
 def presence(conn, source, installation, name, payload, user, version, kind):
     results.station(conn, source, user["id"])
     data = json_value(payload)
+    interval = payload.get("sharing_interval_seconds")
     query(
         conn,
         """UPDATE mfg_stations SET name=:name,last_seen_at=now(),last_presence=CAST(:data AS jsonb),
-        software_version=coalesce(:version,software_version),workstation_type=coalesce(:kind,workstation_type)
+        software_version=coalesce(:version,software_version),workstation_type=coalesce(:kind,workstation_type),
+        expected_interval_seconds=:interval
         WHERE source_id=:source""",
         name=name,
         data=data,
         version=version,
         kind=kind,
+        interval=interval,
         source=source,
     )
     query(
@@ -279,7 +281,7 @@ def presence(conn, source, installation, name, payload, user, version, kind):
             "source_id": source,
             "accepted": len(payload["robots"]),
             "as_of_at": datetime.now(UTC),
-            "offline_after_seconds": SHARING_TIMEOUT if payload.get("sharing_interval_seconds") == SHARING_INTERVAL else LEGACY_TIMEOUT,
+            "offline_after_seconds": timeout_for(interval),
         }
     )
 
