@@ -26,12 +26,20 @@ class Settings(BaseSettings):
     bootstrap_admins: str = ""
     # Shared HMAC secret for the platform reader's X-RP1-Internal-Identity (site mode only).
     internal_identity_secret_file: Path | None = None
+    # Site worker: the platform's signed Feishu identity lookup decides who may approve (T15).
+    # Empty (standalone deployment): mfg_users and mfg_user_roles decide.
+    approver_lookup_url: str = ""
     env: Literal["dev", "test", "prod"] = "dev"
 
     @model_validator(mode="after")
     def production_settings(self):
         if self.env == "prod" and self.accept_simulated:
             raise ValueError("生产环境禁止接收模拟数据")
+        if self.approver_lookup_url:
+            if not self.approver_lookup_url.startswith(("http://", "https://")):
+                raise ValueError("MFG_APPROVER_LOOKUP_URL 必须是 http(s) 地址")
+            if not self.internal_identity_secret_file:
+                raise ValueError("MFG_APPROVER_LOOKUP_URL 需要 MFG_INTERNAL_IDENTITY_SECRET_FILE")
         return self
 
 

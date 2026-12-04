@@ -15,8 +15,6 @@ import logging
 import time
 from collections import OrderedDict
 from datetime import datetime
-from functools import lru_cache
-from pathlib import Path
 from threading import Lock
 
 import httpx
@@ -25,6 +23,7 @@ from fastapi import Request
 from app.config import settings
 from app.core.auth import current_user
 from app.core.errors import AppError
+from app.core.internal_hmac import secret as assertion_secret
 from app.main import create_site_app
 from app.services.business_db import query
 
@@ -126,14 +125,6 @@ def ask_platform(request, cookies, method):
         log.warning("site_identity.invalid_response")
         raise unavailable()
     return user
-
-
-@lru_cache
-def assertion_secret(path):
-    secret = Path(path).read_bytes().strip()
-    if len(secret) < 32:
-        raise ValueError("internal identity secret too short")
-    return secret
 
 
 def b64decode(value):

@@ -192,6 +192,9 @@ def process_outbox(conn, service, e):
             "approval_definition_mismatch",
             "approval_definition_unconfigured",
             "approval_initiator_missing",
+            # Configuration errors: no retry fixes these until the secret or URL is corrected.
+            "approver_lookup_rejected",
+            "approver_lookup_unconfigured",
         }:
             enqueue(
                 conn,

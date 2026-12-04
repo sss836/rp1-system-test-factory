@@ -663,3 +663,171 @@ def test_cancel_uses_tenant_user_id(business_app, sample_export, remote):
     with engine.connect() as conn:
         row = one(conn, "SELECT state,last_error FROM mfg_approval_tasks WHERE id=:id", id=old["id"])
     assert row == {"state": "SUPERSEDED", "last_error": None}
+
+
+LOOKUP_URL = "http://api:8000/api/v1/internal/feishu-identities"
+
+
+class Platform:
+    """Stand-in for the platform's signed /api/v1/internal/feishu-identities (T15 item 7)."""
+
+    def __init__(self, key):
+        self.key = key
+        self.accounts = {}
+        self.fault = None
+
+    def bind(self, feishu, *, enabled=True, review=True, release=True):
+        uid = str(uuid4())
+        self.accounts[feishu] = {
+            "feishu_user_id": feishu,
+            "user_id": uid,
+            "username": feishu,
+            "display_name": "平台审核人",
+            "role": "FACTORY_REVIEWER",
+            "enabled": enabled,
+            "must_change_password": False,
+            "mfg_roles": ["MFG_ADMIN"] if enabled else [],
+            "permissions": {"review": enabled and review, "release": enabled and release},
+        }
+        return uid
+
+    def __call__(self, request):
+        import json
+        import time
+
+        import httpx
+        from app.core.internal_hmac import REQUEST_HEADER, request_signature
+
+        if self.fault == "down":
+            raise httpx.ConnectError("refused", request=request)
+        header = request.headers.get(REQUEST_HEADER, "")
+        issued = int(header.split(".")[1])
+        expected = request_signature(self.key, "POST", request.url.path, request.content, issued)
+        if self.fault == "reject" or header != expected or abs(time.time() - issued) > 30:
+            return httpx.Response(401, json={"error": {"code": "internal_signature_invalid"}})
+        ids = json.loads(request.content)["feishu_user_ids"]
+        items = [self.accounts[i] for i in ids if i in self.accounts]
+        return httpx.Response(200, json={"data": {"items": items}})
+
+
+@pytest.fixture
+def platform(remote, monkeypatch, tmp_path):
+    import httpx
+    from app.core import internal_hmac
+    from app.services import approver_directory
+
+    key = uuid4().hex.encode()
+    secret = tmp_path / "internal_identity_secret"
+    secret.write_bytes(key + b"\n")
+    monkeypatch.setenv("MFG_INTERNAL_IDENTITY_SECRET_FILE", str(secret))
+    monkeypatch.setenv("MFG_APPROVER_LOOKUP_URL", LOOKUP_URL)
+    settings.cache_clear()
+    internal_hmac.secret.cache_clear()
+    fake_platform = Platform(key)
+    transport = httpx.MockTransport(fake_platform)
+    monkeypatch.setattr(approver_directory, "client", httpx.Client(transport=transport))
+    yield fake_platform
+    internal_hmac.secret.cache_clear()
+
+
+def decisions(engine):
+    with engine.connect() as conn:
+        return many(
+            conn,
+            "SELECT detail FROM mfg_audit WHERE action='approval.decision' ORDER BY id",
+        )
+
+
+def test_platform_binding_is_the_only_approver_source(
+    business_app, sample_export, remote, platform
+):
+    client, app, login = business_app
+    local_qa = "test-" + login("MFG_QA")
+    login("MFG_OPERATOR")
+    engine = app.state.engine
+    reviewer = platform.bind("fs-reviewer")
+    uid = upload(client, sample_export)
+    drain(engine, remote[0])
+    # A local MFG_QA row no longer authorizes anyone at the site.
+    decide(remote, engine, task(engine, "review"), "approve", local_qa)
+    failed = task(engine, "review")
+    assert (failed["state"], failed["last_error"]) == ("FAILED", "approver_unbound")
+    assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "PENDING"
+    login("MFG_ADMIN")
+    assert client.post("/api/v1/admin/approval-tasks/" + str(failed["id"]) + "/recreate").is_success
+    drain(engine, remote[0])
+    decide(remote, engine, task(engine, "review"), "approve", "fs-reviewer", "平台审核")
+    assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "APPROVED"
+    decide(remote, engine, task(engine, "release"), "approve", "fs-reviewer")
+    assert client.get("/api/v1/units/000Syn").json()["data"]["release_state"] == "RELEASED"
+    assert [d["detail"] for d in decisions(engine)] == [
+        {"status": "APPROVED", "applied": False, "reason": "approver_unbound", "approver_accounts": []},
+        {"status": "APPROVED", "applied": True, "reason": None, "approver_accounts": [reviewer]},
+        {"status": "APPROVED", "applied": True, "reason": None, "approver_accounts": [reviewer]},
+    ]
+    with engine.connect() as conn:
+        alert = one(conn, "SELECT payload FROM mfg_outbox WHERE kind='alert.approval_rejected_by_system'")
+    assert alert["payload"]["reason"] == "approver_unbound"
+
+
+@pytest.mark.parametrize(
+    "grant,reason",
+    [({"enabled": False}, "approver_disabled"), ({"review": False}, "approver_role_invalid")],
+)
+def test_platform_refuses_disabled_or_unpermitted_approvers(
+    business_app, sample_export, remote, platform, grant, reason
+):
+    client, app, login = business_app
+    login("MFG_OPERATOR")
+    engine = app.state.engine
+    platform.bind("fs-someone", **grant)
+    uid = upload(client, sample_export)
+    drain(engine, remote[0])
+    decide(remote, engine, task(engine, "review"), "approve", "fs-someone")
+    assert (task(engine, "review")["state"], task(engine, "review")["last_error"]) == ("FAILED", reason)
+    assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "PENDING"
+
+
+def test_platform_outage_records_nothing_and_retries(business_app, sample_export, remote, platform):
+    client, app, login = business_app
+    login("MFG_OPERATOR")
+    engine = app.state.engine
+    service, external, events = remote
+    platform.bind("fs-reviewer")
+    uid = upload(client, sample_export)
+    drain(engine, service)
+    t = task(engine, "review")
+    external.post(
+        "/_fake/approvals/" + t["instance_code"] + "/decide",
+        json={"decision": "approve", "user_id": "fs-reviewer", "comment": ""},
+    )
+    # Wrong secret: the compensation poll fails and alerts at once (configuration error).
+    platform.fault = "reject"
+    with engine.begin() as conn:
+        query(conn, "UPDATE mfg_approval_tasks SET updated_at=now()-interval '10 minutes'")
+        schedule(conn)
+    drain(engine, service)
+    with engine.connect() as conn:
+        assert one(conn, "SELECT 1 AS n FROM mfg_outbox WHERE kind='alert.approver_lookup_rejected'")
+    # Platform down: the event waits in the inbox with the error code.
+    platform.fault = "down"
+    events.tick(engine)
+    while inbox_one(engine, service):
+        pass
+    with engine.connect() as conn:
+        inbox = one(conn, "SELECT processed_at,error FROM mfg_feishu_inbox")
+        assert one(conn, "SELECT count(*) AS n FROM mfg_approval_decisions")["n"] == 0
+    assert inbox == {"processed_at": None, "error": "approver_lookup_unavailable"}
+    assert task(engine, "review")["state"] == "PENDING"
+    assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "PENDING"
+    # Back again: the retried event applies the decision once.
+    platform.fault = None
+    with engine.begin() as conn:
+        query(conn, "UPDATE mfg_feishu_inbox SET next_at=now()")
+        query(conn, "UPDATE mfg_outbox SET next_at=now() WHERE done_at IS NULL AND failed_at IS NULL")
+    while inbox_one(engine, service):
+        pass
+    drain(engine, service)
+    assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "APPROVED"
+    with engine.connect() as conn:
+        assert one(conn, "SELECT count(*) AS n FROM mfg_approval_decisions")["n"] == 1

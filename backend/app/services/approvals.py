@@ -4,6 +4,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.core.audit import audit
 from app.core.errors import AppError
+from app.services import approver_directory
 from app.services.business_db import digest, enqueue, json_value, lock, many, need, one, query
 from app.services.feishu.messages import page_url
 from app.services.production import CATALOG_ROWS, applicable, archive_scope, blocked_in_production
@@ -373,6 +374,7 @@ def apply(conn, service, instance):
     comments = [str(x["comment"])[:2000] for x in detail.get("timeline", []) if x.get("comment")]
     canceled = status in {"CANCELED", "DELETED"}
     why = None
+    accounts = None
     if (
         t["state"] != "PENDING"
         or detail.get("instance_code", instance) != instance
@@ -380,18 +382,8 @@ def apply(conn, service, instance):
     ):
         why = "task_or_definition_mismatch"
     elif not canceled:
-        authorized = (
-            query(
-                conn,
-                """SELECT DISTINCT u.feishu_user_id FROM mfg_users u JOIN mfg_user_roles r ON r.user_id=u.id
-            WHERE u.active AND r.role IN ('MFG_QA','MFG_ADMIN') AND u.feishu_user_id=ANY(:users)""",
-                users=approvers,
-            )
-            .scalars()
-            .all()
-        )
-        if not approvers or set(approvers) != set(authorized):
-            why = "approver_role_invalid"
+        # Raises (nothing written yet) when the platform cannot answer; the event retries.
+        why, accounts = approver_directory.check(conn, approvers, t["kind"])
     a = None
     if t["kind"] == "review":
         a = need(
@@ -506,12 +498,11 @@ def apply(conn, service, instance):
     ):
         query(conn, "UPDATE mfg_units SET release_state='NEEDS_RERELEASE' WHERE sn=:sn", sn=t["sn"])
     enqueue(conn, "unit.recompute", f"decision:{t['id']}:{sha}", {"sn": t["sn"]})
-    audit(
-        conn,
-        "approval.decision",
-        str(t["id"]),
-        detail={"status": status, "applied": why is None, "reason": why},
-    )
+    outcome = {"status": status, "applied": why is None, "reason": why}
+    if accounts is not None:
+        # Platform accounts the approvers' Feishu user_ids were bound to when this was applied.
+        outcome["approver_accounts"] = accounts
+    audit(conn, "approval.decision", str(t["id"]), detail=outcome)
 
 
 def review_details(conn, archive_id):
