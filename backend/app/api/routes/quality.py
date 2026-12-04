@@ -238,6 +238,6 @@ def integration(request: Request, user: Admin):
         )
         row["approval_tasks"] = many(
             conn,
-            "SELECT id,kind,sn,state,last_error,updated_at FROM mfg_approval_tasks WHERE state IN ('CANCELED','FAILED','PENDING_CREATE') ORDER BY updated_at DESC LIMIT 50",
+            "SELECT id,kind,sn,archive_id,state,last_error,updated_at FROM mfg_approval_tasks WHERE state IN ('CANCELED','FAILED','PENDING_CREATE') ORDER BY updated_at DESC LIMIT 50",
         )
         return ok(row)

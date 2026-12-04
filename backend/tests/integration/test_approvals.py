@@ -193,6 +193,10 @@ def test_missing_event_compensation_unauthorized_and_deleted(
     assert task(engine, "review")["state"] == expected
     assert client.get(ARCHIVES + "/" + uid).json()["data"]["status"] == "PENDING"
     login("MFG_ADMIN")
+    listed = client.get("/api/v1/admin/integration/status").json()["data"]["approval_tasks"]
+    assert [(x["id"], x["kind"], x["archive_id"], x["state"]) for x in listed] == [
+        (str(t["id"]), "review", uid, expected)
+    ]
     assert client.post("/api/v1/admin/approval-tasks/" + str(t["id"]) + "/recreate").is_success
     drain(engine, service)
     assert task(engine, "review")["state"] == "PENDING"
