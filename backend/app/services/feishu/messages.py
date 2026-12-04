@@ -133,8 +133,9 @@ def prepare(conn, event, kind, p):
         if original:
             p = p | original
     template = TEMPLATES["alert" if kind.startswith("alert.") else kind]
-    recipients = {os.getenv("MFG_CHAT_" + group) for group in template["groups"]}
-    for chat in recipients:
+    # One delivery per distinct chat_id: QA, LINE and ALERT may all name the same group.
+    recipients = {(os.getenv("MFG_CHAT_" + group) or "").strip() for group in template["groups"]}
+    for chat in sorted(recipients):
         if not chat:
             logging.getLogger("mfg.messages").warning("card.group_unconfigured")
             continue
@@ -199,7 +200,7 @@ def send(conn, service, event):
         id=event["id"],
     )
     logging.getLogger("mfg.messages").error(error)
-    if delivery["chat_id"] != os.getenv("MFG_CHAT_ALERT"):
+    if delivery["chat_id"] != (os.getenv("MFG_CHAT_ALERT") or "").strip():
         enqueue(
             conn,
             "alert." + error,

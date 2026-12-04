@@ -2,6 +2,7 @@ import os
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError
 from app.services import approver_directory
@@ -114,6 +115,9 @@ def basis(conn, sn):
 
 
 def after_recompute(conn, sn):
+    if not settings().native_approvals:
+        # MFG_APPROVAL_CHANNEL=off: no release task; the unit keeps its release state.
+        return
     unit = one(conn, "SELECT release_state FROM mfg_units WHERE sn=:sn", sn=sn)
     if not unit or unit["release_state"] not in {"NOT_RELEASED", "NEEDS_RERELEASE"}:
         return

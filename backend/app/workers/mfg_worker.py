@@ -146,6 +146,14 @@ def record_crash(engine, event, exc):
     )
 
 
+def active_kinds():
+    """Outbox kinds this worker claims. With MFG_APPROVAL_CHANNEL=off, approval.* events stay
+    queued untouched, so enabling a channel later still sends the archives that waited."""
+    if settings().native_approvals:
+        return KINDS
+    return [kind for kind in KINDS if not kind.startswith("approval.")]
+
+
 def run_one(engine, service=None):
     e = None
     try:
@@ -154,7 +162,7 @@ def run_one(engine, service=None):
                 conn,
                 """SELECT * FROM mfg_outbox WHERE (kind=ANY(:kinds) OR kind LIKE 'card.%' OR kind LIKE 'alert.%') AND done_at IS NULL AND failed_at IS NULL AND next_at<=now()
                 ORDER BY (kind='unit.recompute') DESC,id FOR UPDATE SKIP LOCKED LIMIT 1""",
-                kinds=KINDS,
+                kinds=active_kinds(),
             )
             if not e:
                 return False
@@ -309,7 +317,7 @@ def main():
             OR bool_or(p.model<>a.model) ON CONFLICT(dedupe_key) DO NOTHING""",
             environment=settings().env,
         )
-        for kind in ("review", "release"):
+        for kind in ("review", "release") if settings().native_approvals else ():
             enqueue(
                 conn,
                 "approval.definition",
@@ -328,7 +336,8 @@ def tick(engine, service):
     """Run one loop pass. Each phase fails on its own so a broken scan cannot block the queues."""
     try:
         with engine.begin() as conn:
-            schedule(conn)
+            if settings().native_approvals:
+                schedule(conn)
             alerts.detect(conn)
     except Exception:
         log.exception("worker.schedule_failure")

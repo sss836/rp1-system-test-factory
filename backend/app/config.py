@@ -29,7 +29,17 @@ class Settings(BaseSettings):
     # Site worker: the platform's signed Feishu identity lookup decides who may approve (T15).
     # Empty (standalone deployment): mfg_users and mfg_user_roles decide.
     approver_lookup_url: str = ""
+    # feishu_approval: native Feishu approvals (needs MFG_APPROVAL_CODE_* and approval-forms.json).
+    # off: no approval tasks, definitions, subscriptions or connector heartbeat check; archives
+    # stay PENDING until another review channel is enabled.
+    approval_channel: Literal["feishu_approval", "off"] = "feishu_approval"
+    # Station offline/online and version cards. System alerts are not affected.
+    station_alerts_enabled: bool = True
     env: Literal["dev", "test", "prod"] = "dev"
+
+    @property
+    def native_approvals(self):
+        return self.approval_channel == "feishu_approval"
 
     @model_validator(mode="after")
     def production_settings(self):

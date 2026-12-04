@@ -18,12 +18,19 @@ class ApprovalService:
     def __init__(self, cfg=None, client=None):
         self.cfg = cfg or settings()
         self.api = client or FeishuClient(self.cfg)
-        path = (
-            os.getenv("MFG_APPROVAL_FORMS_FILE")
-            or Path(__file__).resolve().parents[4] / "deploy/approval-forms.json"
-        )
-        self.forms = json.loads(Path(path).read_text())
+        self._forms = None
         self.expires = {}
+
+    @property
+    def forms(self):
+        # Read on first native-approval use only; message delivery needs no forms file.
+        if self._forms is None:
+            path = (
+                os.getenv("MFG_APPROVAL_FORMS_FILE")
+                or Path(__file__).resolve().parents[4] / "deploy/approval-forms.json"
+            )
+            self._forms = json.loads(Path(path).read_text())
+        return self._forms
 
     def call(self, method, path, **kwargs):
         return self.api.request(

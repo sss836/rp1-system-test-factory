@@ -87,7 +87,7 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
             "SELECT min_supported_version FROM mfg_software_policy WHERE product='rp1-monitor-app'",
         )
         min_version = policy and policy["min_supported_version"]
-    if during_shift(now):
+    if settings().station_alerts_enabled and during_shift(now):
         for station in many(
             conn,
             f"""SELECT s.source_id,s.software_version,s.last_seen_at,{TIMEOUT_SQL} AS timeout_seconds,s.last_presence->>'source_kind' AS source_kind,a.offline_since FROM mfg_stations s
@@ -130,12 +130,18 @@ def detect(conn, now=None, *, min_version=None, free_bytes=None, backup_at=None)
                         "minimum": min_version,
                     },
                 )
+    native = settings().native_approvals
+    # The connector only receives approval events; without native approvals it is not started.
     connector = one(conn, "SELECT at FROM mfg_integration_state WHERE name='connector'")
-    if not connector or now - connector["at"] > timedelta(minutes=3):
+    if native and (not connector or now - connector["at"] > timedelta(minutes=3)):
         record(conn, "alert.connector_down", "飞书长连接", "超过三分钟无可用连接心跳", now)
+    # approval.* events wait untouched while approvals are off; they are not a delivery backlog.
     backlog = one(
         conn,
-        "SELECT count(*) FILTER(WHERE done_at IS NULL AND failed_at IS NULL) AS pending,count(*) FILTER(WHERE failed_at IS NOT NULL) AS failed FROM mfg_outbox",
+        """SELECT count(*) FILTER(WHERE done_at IS NULL AND failed_at IS NULL) AS pending,
+        count(*) FILTER(WHERE failed_at IS NOT NULL) AS failed FROM mfg_outbox
+        WHERE :native OR kind NOT LIKE 'approval.%'""",
+        native=native,
     )
     if backlog["pending"] > 50 or backlog["failed"]:
         record(
