@@ -8,7 +8,7 @@ from app.config import settings
 from app.core.errors import AppError
 from app.core.logging import configure
 from app.core.schema_version import require_current
-from app.services import alerts, approvals
+from app.services import alerts, approvals, robot_ledger
 from app.services.business_db import enqueue, one, query
 from app.services.feishu import messages
 from app.services.feishu.approval import ApprovalService
@@ -22,6 +22,7 @@ KINDS = [
     "message.deliver",
     "message.alert",
     "unit.recompute",
+    "ledger.report.render",
     "approval.review.create",
     "approval.supersede",
     "approval.instance.create",
@@ -51,6 +52,8 @@ def handle(conn, service, event):
         messages.prepare(conn, event, "alert." + str(p["type"]).removeprefix("alert."), p)
     elif kind == "message.deliver":
         messages.send(conn, service, event)
+    elif kind == "ledger.report.render":
+        robot_ledger.render_report(conn, p["report_id"])
     elif kind == "unit.recompute":
         recompute(conn, p["sn"])
         approvals.after_recompute(conn, p["sn"])

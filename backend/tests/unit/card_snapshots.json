@@ -311,6 +311,81 @@
       }
     ]
   },
+  "card.ledger_report": {
+    "header": {
+      "template": "blue",
+      "title": {
+        "tag": "plain_text",
+        "content": "整机测试报告已生成"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "SN：0001"
+        }
+      },
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "工位：PC-01"
+        }
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看报告"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
+  "card.ledger_retest": {
+    "header": {
+      "template": "orange",
+      "title": {
+        "tag": "plain_text",
+        "content": "整机复测提醒"
+      }
+    },
+    "elements": [
+      {
+        "tag": "div",
+        "text": {
+          "tag": "plain_text",
+          "content": "SN：0001"
+        }
+      },
+      {
+        "tag": "markdown",
+        "content": "<at id=\"fake-id\"></at>"
+      },
+      {
+        "tag": "action",
+        "actions": [
+          {
+            "tag": "button",
+            "text": {
+              "tag": "plain_text",
+              "content": "查看整机"
+            },
+            "type": "default",
+            "url": "https://example.invalid/units/0001"
+          }
+        ]
+      }
+    ]
+  },
   "alert": {
     "header": {
       "template": "red",

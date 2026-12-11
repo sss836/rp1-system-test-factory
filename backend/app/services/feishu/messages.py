@@ -47,9 +47,11 @@ def render_card(kind, context):
                     },
                 }
             )
+    # Cards that need the submitter (rejection) or the executor (retest reminder) to act
+    # @mention that person in the group, so Feishu notifies them directly.
     mention = context.get("submitter_id")
     if (
-        kind == "card.review_rejected"
+        kind in ("card.review_rejected", "card.ledger_retest")
         and isinstance(mention, str)
         and mention != "all"
         and re.fullmatch("[A-Za-z0-9_-]{1,128}", mention)
@@ -106,6 +108,11 @@ def page_url(page, ident=None):
         path = "/archives/" + quote(str(ident), safe="")
     elif page == "unit":
         path = "/units/" + quote(str(ident), safe="")
+    elif page == "ledger_report":
+        # Browsers at the site carry no MFG header, so 8443 serves the PDF via its own proxy.
+        sn, report = ident
+        prefix = "/api/v1/factory/outgoing/ledger/" if platform else "/api/v1/factory/robot-ledgers/"
+        path = prefix + quote(str(sn), safe="") + "/reports/" + quote(str(report), safe="") + ".pdf"
     elif page == "stations":
         path = PLATFORM_OVERVIEW if platform else "/stations"
     else:
@@ -120,8 +127,10 @@ def link_for(kind, p):
         return page_url("integration")
     if kind.startswith("card.station") or kind == "card.version_too_old":
         return page_url("stations")
-    if kind == "card.released":
+    if kind == "card.released" or kind == "card.ledger_retest":
         return page_url("unit", p["sn"])
+    if kind == "card.ledger_report":
+        return page_url("ledger_report", (p["sn"], p["report_id"]))
     return page_url("archive", p["archive_id"])
 
 

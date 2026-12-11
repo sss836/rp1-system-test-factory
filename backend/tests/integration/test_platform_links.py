@@ -16,7 +16,15 @@ from fake_feishu import approval as fake_state
 BASE = "https://10.43.17.214:8443"
 ARCHIVE = "0b6c3d0e-8f6e-4f5a-9b3e-2f1c6a7d8e90"
 SN = "SN 01/A"
-PAYLOADS = {"archive_id": ARCHIVE, "sn": SN, "station": "PC-01", "type": "alert.disk_low"}
+REPORT = "5d0f2a7e-3c1b-4e8a-9f60-7b2d4c1e8a35"
+PAYLOADS = {
+    "archive_id": ARCHIVE,
+    "sn": SN,
+    "station": "PC-01",
+    "type": "alert.disk_low",
+    "report_id": REPORT,
+}
+LEDGER_REPORT = quote(SN, safe="") + "/reports/" + REPORT + ".pdf"
 # Expected path per front end: the platform routes are handled by frontend/src/navigation.ts
 # (native /archives/{id} and /units/{sn}) and the factory overview (?view=outgoing).
 EXPECTED = {
@@ -25,12 +33,14 @@ EXPECTED = {
         "unit": "/units/" + quote(SN, safe=""),
         "stations": PLATFORM_OVERVIEW,
         "integration": PLATFORM_OVERVIEW,
+        "ledger_report": "/api/v1/factory/outgoing/ledger/" + LEDGER_REPORT,
     },
     "mfg": {
         "archive": "/archives/" + ARCHIVE,
         "unit": "/units/" + quote(SN, safe=""),
         "stations": "/stations",
         "integration": "/admin/integration",
+        "ledger_report": "/api/v1/factory/robot-ledgers/" + LEDGER_REPORT,
     },
 }
 CARD_PAGES = {
@@ -41,6 +51,8 @@ CARD_PAGES = {
     "card.station_offline": "stations",
     "card.station_online": "stations",
     "card.version_too_old": "stations",
+    "card.ledger_report": "ledger_report",
+    "card.ledger_retest": "unit",
     "alert.worker_task_failed": "integration",
 }
 

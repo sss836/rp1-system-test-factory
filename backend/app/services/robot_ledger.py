@@ -1,0 +1,753 @@
+"""Robot test ledger storage: shared events, cycles, robot identity, final submissions and reports.
+
+Rules live in ``ledger_core``; this module only stores facts and projections. Events and
+submissions are append-only (database triggers). Every write for one SN takes the same
+advisory lock, so ingestion, identity changes, new cycles and final submissions of one SN are
+serialized, while different SNs proceed in parallel.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from app.config import settings
+from app.core.audit import audit
+from app.core.errors import AppError
+from app.services import ledger_core as core
+from app.services.archive_files import publish, verified_file
+from app.services.business_db import digest, enqueue, json_value, lock, many, need, one, query
+from app.services.result_csv import CATALOG
+
+PROJECT_ROWS = [(r["case_code"], r["test_name"]) for r in CATALOG["rows"] if r["level"] == "项目"]
+MAX_EVENTS = 256
+STATUS = {
+    "ledger_invalid_event": 422,
+    "ledger_summary_mismatch": 422,
+    "ledger_invalid_cycle": 422,
+    "ledger_integrity": 409,
+    "ledger_basis_stale": 409,
+    "ledger_conflict": 422,
+    "ledger_ack_mismatch": 422,
+}
+EVENT_COLUMNS = """event_id,sn,cycle_id,row_key,kind,verdict,parents,hlc_wall,hlc_counter,hlc_origin,
+origin,operator,summary_sha256,summary,evidence,legacy_record_id,received_at,received_station"""
+APPROVAL_NOTE = "待审核（以飞书审批结果为准）"
+
+
+def app_error(exc: core.LedgerError):
+    return AppError(exc.code, exc.message, STATUS.get(exc.code, 422))
+
+
+def valid_sn(sn):
+    if not isinstance(sn, str) or not core.SN.fullmatch(sn):
+        raise AppError("ledger_invalid_sn", "SN 格式无效", 422)
+    return sn
+
+
+def wire(row):
+    """Database row -> the event format shared with desktops and robots."""
+    return {
+        "event_id": row["event_id"],
+        "sn": row["sn"],
+        "cycle_id": row["cycle_id"],
+        "row_key": row["row_key"],
+        "kind": row["kind"],
+        "verdict": row["verdict"],
+        "parents": list(row["parents"]),
+        "hlc": [row["hlc_wall"], row["hlc_counter"], row["hlc_origin"]],
+        "origin": row["origin"],
+        "operator": row["operator"],
+        "summary_sha256": row["summary_sha256"],
+        # Stored as canonical JSON text: jsonb would renormalise numbers and break summary_sha256.
+        "summary": None if row["summary"] is None else json.loads(row["summary"]),
+        "evidence": list(row["evidence"]),
+        "legacy_record_id": row["legacy_record_id"],
+    }
+
+
+def events_for(conn, cycle_id):
+    return [
+        wire(row)
+        for row in many(
+            conn,
+            f"SELECT {EVENT_COLUMNS} FROM mfg_ledger_events WHERE cycle_id=:c ORDER BY hlc_wall,hlc_counter,hlc_origin,event_id",
+            c=cycle_id,
+        )
+    ]
+
+
+def cycle_row(conn, cycle_id, *, for_update=False):
+    return one(
+        conn,
+        "SELECT * FROM mfg_ledger_cycles WHERE cycle_id=:c" + (" FOR UPDATE" if for_update else ""),
+        c=cycle_id,
+    )
+
+
+def latest_cycle(conn, sn):
+    return one(conn, "SELECT * FROM mfg_ledger_cycles WHERE sn=:sn ORDER BY n DESC LIMIT 1", sn=sn)
+
+
+def create_cycle(conn, sn, n, reason, user, model=None):
+    query(
+        conn,
+        """INSERT INTO mfg_ledger_cycles(cycle_id,sn,n,opened_by,opened_reason,model)
+        VALUES(:c,:sn,:n,:by,:reason,:model)""",
+        c=core.cycle_id_for(sn, n),
+        sn=sn,
+        n=n,
+        by=user["id"],
+        reason=reason,
+        model=model,
+    )
+    audit(conn, "ledger.cycle_open", core.cycle_id_for(sn, n), actor=user["id"], detail={"reason": reason})
+    return cycle_row(conn, core.cycle_id_for(sn, n))
+
+
+def summary_row(event):
+    """Desktops wrap their row result as ``{"entry": {"row": ...}}``; tests and tools may send ``{"row": ...}``."""
+    summary = event.get("summary") or {}
+    entry = summary.get("entry") if isinstance(summary.get("entry"), dict) else summary
+    row = entry.get("row")
+    return row if isinstance(row, dict) else {}
+
+
+def model_of(conn, cycle, events):
+    """Production plan first, then the newest event summary that names the axis count."""
+    if cycle.get("model"):
+        return cycle["model"]
+    planned = one(conn, "SELECT model FROM mfg_plan_sns WHERE sn=:sn", sn=cycle["sn"])
+    if planned and planned["model"] in ("24轴", "28轴"):
+        return planned["model"]
+    for event in sorted(events, key=core.hlc_key, reverse=True):
+        dof = summary_row(event).get("model_dof")
+        if dof in (24, 28):
+            return f"{dof}轴"
+    return None
+
+
+def simulated(events):
+    return any(summary_row(event).get("source_kind") == "simulated" for event in events)
+
+
+def counts(catalog, states, ready):
+    lines, overall = core.report_lines(catalog, states)
+    return {
+        "applicable": sum(1 for item in catalog if item["applicable"]),
+        "passed": sum(1 for line in lines if line["display"] == "通过"),
+        "not_applicable": sum(1 for line in lines if line["display"] == "通过（不适用）"),
+        "pending": len(ready["pending"]),
+        "conflicts": len(ready["hard_blockers"]),
+        "warnings": sum(1 for s in states.values() if s["status"] == "有效" and s["warning"]),
+    }, lines, overall
+
+
+def refresh_progress(conn, cycle, events=None):
+    events = events_for(conn, cycle["cycle_id"]) if events is None else events
+    model = model_of(conn, cycle, events)
+    catalog = core.catalog_for(PROJECT_ROWS, model)
+    states = core.project(events, cycle["cycle_id"])
+    ready = core.readiness(catalog, states)
+    numbers, lines, _ = counts(catalog, states, ready)
+    rows = [
+        {
+            "row_key": line["row_key"],
+            "name": line["name"],
+            "applicable": line["applicable"],
+            "display": "冲突" if line["original"] == "冲突" else line["display"],
+            "original": line["original"],
+            "warning": (states.get(line["row_key"]) or {}).get("warning", ""),
+            "origin": (states.get(line["row_key"]) or {}).get("origin"),
+        }
+        for line in lines
+    ]
+    last = one(
+        conn,
+        """SELECT received_at,received_station FROM mfg_ledger_events WHERE cycle_id=:c
+        ORDER BY received_at DESC,event_id DESC LIMIT 1""",
+        c=cycle["cycle_id"],
+    )
+    submitted = one(
+        conn,
+        "SELECT basis_digest FROM mfg_ledger_submissions WHERE cycle_id=:c ORDER BY revision DESC LIMIT 1",
+        c=cycle["cycle_id"],
+    )
+    query(
+        conn,
+        """INSERT INTO mfg_ledger_progress(cycle_id,sn,model,applicable,passed,not_applicable,pending,
+        conflicts,warnings,event_count,basis_digest,submitted_basis,last_event_at,last_station,rows,updated_at)
+        VALUES(:c,:sn,:model,:applicable,:passed,:not_applicable,:pending,:conflicts,:warnings,:n,:basis,
+        :submitted,:last_at,:last_station,CAST(:rows AS jsonb),now())
+        ON CONFLICT(cycle_id) DO UPDATE SET model=excluded.model,applicable=excluded.applicable,
+        passed=excluded.passed,not_applicable=excluded.not_applicable,pending=excluded.pending,
+        conflicts=excluded.conflicts,warnings=excluded.warnings,event_count=excluded.event_count,
+        basis_digest=excluded.basis_digest,submitted_basis=excluded.submitted_basis,
+        last_event_at=excluded.last_event_at,last_station=excluded.last_station,rows=excluded.rows,
+        updated_at=now()""",
+        c=cycle["cycle_id"],
+        sn=cycle["sn"],
+        model=model,
+        n=len(events),
+        basis=core.basis_digest(events, cycle["cycle_id"]),
+        submitted=submitted and submitted["basis_digest"],
+        last_at=last and last["received_at"],
+        last_station=last and last["received_station"],
+        rows=json_value(rows),
+        **numbers,
+    )
+
+
+def ingest(conn, sn, raw_events, user, station):
+    """Store the events this end has not seen. Re-sending known events is a no-op."""
+    valid_sn(sn)
+    if not isinstance(raw_events, list) or not 1 <= len(raw_events) <= MAX_EVENTS:
+        raise AppError("ledger_batch_size", f"每次上传 1 到 {MAX_EVENTS} 条事件", 422)
+    try:
+        events = list(core.merge(raw_events).values())
+    except core.LedgerError as exc:
+        raise app_error(exc) from None
+    cycles = {event["cycle_id"] for event in events}
+    if any(event["sn"] != sn for event in events) or len(cycles) != 1:
+        raise AppError("ledger_scope_mismatch", "一次只能上传同一 SN、同一测试轮次的事件", 422)
+    if simulated(events) and not settings().accept_simulated:
+        raise AppError("simulated_not_accepted", "正式环境拒绝模拟来源", 422)
+    cycle_id = cycles.pop()
+    lock(conn, "ledger:" + sn)
+    cycle = cycle_row(conn, cycle_id, for_update=True)
+    if cycle is None:
+        _, n = core.parse_cycle(cycle_id)
+        if n != 1 or latest_cycle(conn, sn) is not None:
+            raise AppError("ledger_cycle_unknown", "该测试轮次未在平台开启，请联网后由管理员开启新轮次", 409)
+        cycle = create_cycle(conn, sn, 1, "首次测试（随事件自动开启）", user)
+    if cycle["state"] == "CLOSED":
+        raise AppError("ledger_cycle_closed", "该测试轮次已关闭，新测试须开启新轮次", 409)
+    known = set(
+        query(
+            conn,
+            "SELECT event_id FROM mfg_ledger_events WHERE event_id=ANY(:ids)",
+            ids=[e["event_id"] for e in events],
+        ).scalars()
+    )
+    fresh = [e for e in events if e["event_id"] not in known]
+    for event in fresh:
+        query(
+            conn,
+            """INSERT INTO mfg_ledger_events(event_id,sn,cycle_id,row_key,kind,verdict,parents,hlc_wall,
+            hlc_counter,hlc_origin,origin,operator,summary_sha256,summary,evidence,legacy_record_id,
+            received_by,received_station)
+            VALUES(:event_id,:sn,:cycle_id,:row_key,:kind,:verdict,:parents,:wall,:counter,:hlc_origin,
+            :origin,:operator,:summary_sha256,:summary,:evidence,:legacy,:by,:station)""",
+            **{k: event[k] for k in ("event_id", "sn", "cycle_id", "row_key", "kind", "verdict")},
+            parents=event["parents"],
+            wall=event["hlc"][0],
+            counter=event["hlc"][1],
+            hlc_origin=event["hlc"][2],
+            origin=event["origin"],
+            operator=event["operator"],
+            summary_sha256=event["summary_sha256"],
+            summary=None if event["summary"] is None else core.canonical(event["summary"]).decode("utf-8"),
+            evidence=event["evidence"],
+            legacy=event["legacy_record_id"],
+            by=user["id"],
+            station=station,
+        )
+    stored = events_for(conn, cycle_id)
+    if fresh:
+        refresh_progress(conn, cycle, stored)
+        audit(
+            conn,
+            "ledger.events",
+            cycle_id,
+            actor=user["id"],
+            detail={"accepted": len(fresh), "station": station},
+        )
+    return {
+        "cycle_id": cycle_id,
+        "cycle_state": cycle["state"],
+        "accepted": len(fresh),
+        "duplicates": len(events) - len(fresh),
+        "event_count": len(stored),
+        "basis_digest": core.basis_digest(stored, cycle_id),
+    }
+
+
+def submissions(conn, cycle_id):
+    return many(
+        conn,
+        """SELECT s.id,s.revision,s.basis_digest,s.event_count,s.overall,s.acknowledged_rows,
+        s.executor_name,s.station_id,s.submitted_at,s.report_rows,r.id AS report_id,r.state AS report_state,
+        r.sha256 AS report_sha256 FROM mfg_ledger_submissions s
+        JOIN mfg_ledger_reports r ON r.submission_id=s.id WHERE s.cycle_id=:c ORDER BY s.revision""",
+        c=cycle_id,
+    )
+
+
+def identity(conn, sn):
+    return one(conn, "SELECT * FROM mfg_ledger_identity WHERE sn=:sn", sn=sn)
+
+
+def read(conn, sn, cycle_id=None, after=None, *, summaries=True):
+    """Everything a desktop needs to merge: cycle, events (optionally only those it lacks), projection."""
+    valid_sn(sn)
+    cycle = cycle_row(conn, cycle_id) if cycle_id else latest_cycle(conn, sn)
+    if cycle_id and (cycle is None or cycle["sn"] != sn):
+        raise AppError("not_found", "测试轮次不存在", 404)
+    if cycle is None:
+        return {
+            "sn": sn,
+            "cycle": {"cycle_id": core.cycle_id_for(sn, 1), "state": "NEW", "n": 1},
+            "events": [],
+            "event_count": 0,
+            "basis_digest": core.basis_digest([], core.cycle_id_for(sn, 1)),
+            "identity": identity(conn, sn),
+            "submissions": [],
+            "rows": [],
+            "readiness": None,
+        }
+    events = events_for(conn, cycle["cycle_id"])
+    after_ids = set(after or ())
+    model = model_of(conn, cycle, events)
+    catalog = core.catalog_for(PROJECT_ROWS, model)
+    states = core.project(events, cycle["cycle_id"])
+    ready = core.readiness(catalog, states)
+    lines, overall = core.report_lines(catalog, states)
+    return {
+        "sn": sn,
+        "cycle": {k: cycle[k] for k in ("cycle_id", "state", "n", "opened_at", "opened_reason")},
+        "model": model,
+        "events": [
+            e if summaries else dict(e, summary=None) for e in events if e["event_id"] not in after_ids
+        ],
+        "event_count": len(events),
+        "basis_digest": core.basis_digest(events, cycle["cycle_id"]),
+        "identity": identity(conn, sn),
+        "submissions": submissions(conn, cycle["cycle_id"]),
+        "rows": [
+            line | {"status": (states.get(line["row_key"]) or {}).get("status", "未测试"),
+                    "warning": (states.get(line["row_key"]) or {}).get("warning", "")}
+            for line in lines
+        ],
+        "overall_if_submitted": overall,
+        "readiness": ready,
+    }
+
+
+def lookup(conn, hw_fingerprint=None, robot_id=None):
+    """Who was this hardware last? Used after a reimage wiped the robot's own archive."""
+    if not hw_fingerprint and not robot_id:
+        raise AppError("invalid_request", "需要硬件指纹或机器人编号", 422)
+    column, value = ("hw_fingerprint", hw_fingerprint) if hw_fingerprint else ("robot_id", robot_id)
+    rows = many(
+        conn,
+        f"""SELECT i.sn,i.robot_id,i.hw_fingerprint,i.os_instance_id,i.archive_id,i.updated_at,
+        i.updated_station,p.cycle_id,p.last_event_at,p.last_station,p.event_count
+        FROM mfg_ledger_identity i
+        LEFT JOIN LATERAL (SELECT * FROM mfg_ledger_progress WHERE sn=i.sn ORDER BY updated_at DESC LIMIT 1) p ON true
+        WHERE i.{column}=:value ORDER BY i.updated_at DESC LIMIT 10""",
+        value=value,
+    )
+    return {"items": rows}
+
+
+def bind_identity(conn, sn, body, user, station):
+    """Compare-and-set the robot identity of an SN; every change keeps its history and reason."""
+    valid_sn(sn)
+    lock(conn, "ledger:" + sn)
+    current = identity(conn, sn)
+    wanted = {
+        "robot_id": body["robot_id"],
+        "hw_fingerprint": body.get("hw_fingerprint") or None,
+        "os_instance_id": body.get("os_instance_id") or None,
+        "archive_id": body.get("archive_id") or None,
+    }
+    reason = (body.get("reason") or "").strip()
+    if wanted["hw_fingerprint"]:
+        other = one(
+            conn,
+            "SELECT sn FROM mfg_ledger_identity WHERE hw_fingerprint=:hw AND sn<>:sn LIMIT 1",
+            hw=wanted["hw_fingerprint"],
+            sn=sn,
+        )
+        if other and not reason:
+            raise AppError(
+                "ledger_hw_bound_elsewhere",
+                f"该主控硬件最后登记为 SN {other['sn']}，请按铭牌核对并填写原因",
+                409,
+            )
+    if current is None:
+        change = "BIND"
+    else:
+        if body.get("expected_archive_id") != current["archive_id"]:
+            raise AppError("ledger_identity_stale", "机器人身份已被其他上位机更新，请重新读取", 409)
+        before = {k: current[k] for k in wanted}
+        if before == wanted:
+            return current
+        if current["hw_fingerprint"] and wanted["hw_fingerprint"] and current["hw_fingerprint"] != wanted["hw_fingerprint"]:
+            change = "BOARD_REPLACED"
+        elif current["robot_id"] != wanted["robot_id"]:
+            change = "ROBOT_ID_CHANGED"
+        elif current["os_instance_id"] and wanted["os_instance_id"] != current["os_instance_id"]:
+            change = "OS_REIMAGED"
+        else:
+            change = "ARCHIVE_RESET"
+        if change in {"BOARD_REPLACED", "ROBOT_ID_CHANGED"} and len(reason) < 2:
+            raise AppError("ledger_reason_required", "更换主控或机器人编号须填写原因", 422)
+    reason = reason or {
+        "BIND": "首次登记",
+        "OS_REIMAGED": "机器人系统重装后重建档案",
+        "ARCHIVE_RESET": "机器人档案缺失后重建",
+    }.get(change, reason)
+    query(
+        conn,
+        """INSERT INTO mfg_ledger_identity(sn,robot_id,hw_fingerprint,os_instance_id,archive_id,updated_by,updated_station,updated_at)
+        VALUES(:sn,:robot_id,:hw_fingerprint,:os_instance_id,:archive_id,:by,:station,now())
+        ON CONFLICT(sn) DO UPDATE SET robot_id=excluded.robot_id,hw_fingerprint=excluded.hw_fingerprint,
+        os_instance_id=excluded.os_instance_id,archive_id=excluded.archive_id,updated_by=excluded.updated_by,
+        updated_station=excluded.updated_station,updated_at=now()""",
+        sn=sn,
+        by=user["id"],
+        station=station,
+        **wanted,
+    )
+    query(
+        conn,
+        """INSERT INTO mfg_ledger_identity_history(sn,change,before,after,reason,actor,station)
+        VALUES(:sn,:change,CAST(:before AS jsonb),CAST(:after AS jsonb),:reason,:actor,:station)""",
+        sn=sn,
+        change=change,
+        before=None if current is None else json_value({k: current[k] for k in wanted}),
+        after=json_value(wanted),
+        reason=reason,
+        actor=user["id"],
+        station=station,
+    )
+    audit(conn, "ledger.identity", sn, actor=user["id"], detail={"change": change})
+    return identity(conn, sn) | {"change": change}
+
+
+def open_cycle(conn, sn, reason, user, model=None):
+    """Start a retest cycle. Online only, so two offline desktops never open the same number twice."""
+    valid_sn(sn)
+    lock(conn, "ledger:" + sn)
+    latest = latest_cycle(conn, sn)
+    if latest is None:
+        return create_cycle(conn, sn, 1, reason, user, model)
+    if latest["state"] == "OPEN":
+        raise AppError("ledger_cycle_open", "当前轮次尚未最终提交，不能开启新轮次", 409)
+    if latest["state"] == "SUBMITTED":
+        query(
+            conn,
+            "UPDATE mfg_ledger_cycles SET state='CLOSED',closed_at=now() WHERE cycle_id=:c",
+            c=latest["cycle_id"],
+        )
+        refresh_progress(conn, latest)
+    return create_cycle(conn, sn, latest["n"] + 1, reason, user, model)
+
+
+def receipt(conn, submission_id):
+    row = need(
+        one(
+            conn,
+            """SELECT s.*,r.id AS report_id,r.state AS report_state FROM mfg_ledger_submissions s
+            JOIN mfg_ledger_reports r ON r.submission_id=s.id WHERE s.id=:id""",
+            id=submission_id,
+        )
+    )
+    return {
+        "submission_id": str(row["id"]),
+        "cycle_id": row["cycle_id"],
+        "revision": row["revision"],
+        "basis_digest": row["basis_digest"],
+        "overall": row["overall"],
+        "report_id": str(row["report_id"]),
+        "report_state": row["report_state"],
+        "report_rows": [
+            {k: line[k] for k in ("row_key", "name", "display")} for line in row["report_rows"]
+        ],
+        "acknowledged_rows": list(row["acknowledged_rows"]),
+        "submitted_at": row["submitted_at"],
+    }
+
+
+def final_submit(conn, sn, cycle_id, body, user, station, version):
+    """Freeze the effective results the client saw, then queue report rendering and Feishu."""
+    valid_sn(sn)
+    lock(conn, "ledger:" + sn)
+    cycle = cycle_row(conn, cycle_id, for_update=True)
+    if cycle is None or cycle["sn"] != sn:
+        raise AppError("not_found", "测试轮次不存在", 404)
+    if cycle["state"] == "CLOSED":
+        raise AppError("ledger_cycle_closed", "该测试轮次已关闭", 409)
+    same = one(
+        conn,
+        "SELECT id FROM mfg_ledger_submissions WHERE cycle_id=:c AND basis_digest=:b",
+        c=cycle_id,
+        b=body["basis_digest"],
+    )
+    if same:
+        return receipt(conn, same["id"])
+    events = events_for(conn, cycle_id)
+    if body["event_count"] != len(events):
+        raise AppError(
+            "ledger_basis_stale",
+            f"平台有 {len(events)} 条记录，本机提交依据 {body['event_count']} 条，请先同步再提交",
+            409,
+        )
+    model = model_of(conn, cycle, events)
+    catalog = core.catalog_for(PROJECT_ROWS, model)
+    try:
+        states, ready = core.check_final_submission(
+            events,
+            cycle_id,
+            basis=body["basis_digest"],
+            catalog=catalog,
+            acknowledged=body["acknowledged_rows"],
+        )
+    except core.LedgerError as exc:
+        raise app_error(exc) from None
+    if body.get("archive_id"):
+        linked = one(
+            conn, "SELECT serial_number FROM mfg_result_archives WHERE id=:id", id=body["archive_id"]
+        )
+        if not linked or linked["serial_number"] != sn:
+            raise AppError("ledger_archive_mismatch", "关联的结果归档不属于该 SN", 422)
+    lines, overall = core.report_lines(catalog, states)
+    revision = (
+        one(
+            conn,
+            "SELECT coalesce(max(revision),0)+1 AS n FROM mfg_ledger_submissions WHERE cycle_id=:c",
+            c=cycle_id,
+        )["n"]
+    )
+    submission_id, report_id = uuid4(), uuid4()
+    effective = {key: {k: state[k] for k in ("status", "verdict", "head", "frontier", "warning")} for key, state in states.items()}
+    query(
+        conn,
+        """INSERT INTO mfg_ledger_submissions(id,cycle_id,sn,revision,basis_digest,event_count,effective_rows,
+        report_rows,overall,acknowledged_rows,ack_note,model,executor_id,executor_name,station_id,archive_id,client_version)
+        VALUES(:id,:c,:sn,:rev,:basis,:n,CAST(:effective AS jsonb),CAST(:lines AS jsonb),:overall,:ack,:note,
+        :model,:executor,:name,:station,:archive,:version)""",
+        id=submission_id,
+        c=cycle_id,
+        sn=sn,
+        rev=revision,
+        basis=body["basis_digest"],
+        n=len(events),
+        effective=json_value(effective),
+        lines=json_value(lines),
+        overall=overall,
+        ack=sorted(body["acknowledged_rows"]),
+        note=body.get("ack_note") or "",
+        model=model,
+        executor=user["id"],
+        name=user.get("name") or "",
+        station=station,
+        archive=body.get("archive_id"),
+        version=version,
+    )
+    query(
+        conn,
+        "INSERT INTO mfg_ledger_reports(id,submission_id) VALUES(:id,:s)",
+        id=report_id,
+        s=submission_id,
+    )
+    if cycle["state"] != "SUBMITTED":
+        query(conn, "UPDATE mfg_ledger_cycles SET state='SUBMITTED' WHERE cycle_id=:c", c=cycle_id)
+    enqueue(conn, "ledger.report.render", f"ledger-render:{report_id}", {"report_id": report_id, "sn": sn})
+    refresh_progress(conn, cycle | {"state": "SUBMITTED"}, events)
+    audit(
+        conn,
+        "ledger.final_submit",
+        cycle_id,
+        actor=user["id"],
+        detail={
+            "revision": revision,
+            "overall": overall,
+            "acknowledged_rows": sorted(body["acknowledged_rows"]),
+            "pending": ready["pending"],
+            "station": station,
+        },
+    )
+    return receipt(conn, submission_id)
+
+
+def report_context(conn, report_id):
+    row = need(
+        one(
+            conn,
+            """SELECT r.*,s.cycle_id,s.sn,s.revision,s.basis_digest,s.event_count,s.report_rows,s.overall,
+            s.model,s.executor_name,s.station_id,s.submitted_at,s.archive_id,c.n AS cycle_n,
+            a.status AS archive_status,u.feishu_user_id AS executor_feishu_id FROM mfg_ledger_reports r
+            JOIN mfg_ledger_submissions s ON s.id=r.submission_id
+            JOIN mfg_ledger_cycles c ON c.cycle_id=s.cycle_id
+            LEFT JOIN mfg_users u ON u.id=s.executor_id
+            LEFT JOIN mfg_result_archives a ON a.id=s.archive_id WHERE r.id=:id""",
+            id=report_id,
+        )
+    )
+    events = events_for(conn, row["cycle_id"])
+    row["simulated"] = simulated(events)
+    return row
+
+
+def render_report(conn, report_id):
+    """Worker step: write the PDF once, then queue the Feishu cards (deduplicated per report)."""
+    from app.services.ledger_report_pdf import render
+
+    report = one(conn, "SELECT * FROM mfg_ledger_reports WHERE id=:id FOR UPDATE", id=report_id)
+    if report is None or report["state"] == "RENDERED":
+        return
+    context = report_context(conn, report_id)
+    data = render(context)
+    relative = f"ledger-reports/{context['sn']}/{context['cycle_n']}/r{context['revision']}-{report_id}.pdf"
+    publish(relative, data)
+    query(
+        conn,
+        """UPDATE mfg_ledger_reports SET state='RENDERED',storage_path=:path,size_bytes=:size,sha256=:sha,
+        rendered_at=now(),error=NULL WHERE id=:id""",
+        path=relative,
+        size=len(data),
+        sha=digest(data),
+        id=report_id,
+    )
+    enqueue(conn, "card.ledger_report", f"ledger-report:{report_id}", report_card(context))
+    pending = [line for line in context["report_rows"] if line["display"] == "待测试"]
+    if pending:
+        enqueue(
+            conn,
+            "card.ledger_retest",
+            f"ledger-retest:{report_id}",
+            {
+                "sn": context["sn"],
+                "executor": context["executor_name"],
+                # @mention the executor who chose to submit with items pending (Feishu login only;
+                # an executor without a Feishu ID still sees the group card without a mention).
+                "submitter_id": context["executor_feishu_id"],
+                "revision": f"r{context['revision']}",
+                # Internal reminder for the executor: original verdicts, never shown in the report.
+                "items": "；".join(f"{x['row_key']} {x['name']}（原结论：{x['original']}）" for x in pending),
+                "source_kind": "simulated" if context["simulated"] else "real",
+            },
+        )
+
+
+def report_card(context):
+    rows = context["report_rows"]
+    tally = {label: sum(1 for x in rows if x["display"] == label) for label in ("通过", "通过（不适用）", "待测试")}
+    return {
+        "sn": context["sn"],
+        "report_id": str(context["id"]),
+        "model": context["model"] or "未登记",
+        "overall": context["overall"],
+        "revision": f"r{context['revision']}" + ("（更新版，替代此前版本）" if context["revision"] > 1 else ""),
+        "counts": "，".join(f"{label} {n} 项" for label, n in tally.items() if n),
+        "pending_items": "、".join(f"{x['row_key']} {x['name']}" for x in rows if x["display"] == "待测试") or None,
+        "executor": context["executor_name"],
+        "station": context["station_id"],
+        "approval": APPROVAL_NOTE,
+        "source_kind": "simulated" if context["simulated"] else "real",
+    }
+
+
+def report_file(conn, sn, report_id, user):
+    row = need(
+        one(
+            conn,
+            """SELECT r.*,s.sn,s.revision FROM mfg_ledger_reports r JOIN mfg_ledger_submissions s ON s.id=r.submission_id
+            WHERE r.id=:id""",
+            id=report_id,
+        )
+    )
+    if row["sn"] != sn:
+        raise AppError("not_found", "记录不存在", 404)
+    if row["state"] != "RENDERED":
+        raise AppError("ledger_report_pending", "报告尚在生成，请稍后再试", 409)
+    with verified_file(row["storage_path"], row["size_bytes"], row["sha256"]) as f:
+        data = f.read()
+    audit(conn, "ledger.report_download", str(report_id), actor=user["id"])
+    return data, f"RP1-{sn}-r{row['revision']}.pdf"
+
+
+def notification(conn, report_id):
+    """Feishu state of the newest report card attempt: waiting, queued, sending, sent, failed, unconfigured."""
+    report = one(conn, "SELECT state FROM mfg_ledger_reports WHERE id=:id", id=report_id)
+    if report is None:
+        return None
+    if report["state"] != "RENDERED":
+        return {"state": "WAITING_REPORT", "attempts": 0}
+    card = one(
+        conn,
+        """SELECT * FROM mfg_outbox WHERE kind='card.ledger_report'
+        AND (dedupe_key=:key OR dedupe_key LIKE :resend) ORDER BY id DESC LIMIT 1""",
+        key=f"ledger-report:{report_id}",
+        resend=f"ledger-report:{report_id}:resend:%",
+    )
+    if card is None:
+        return {"state": "QUEUED", "attempts": 0}
+    if card["failed_at"]:
+        return {"state": "FAILED", "error": card["last_error"], "attempts": card["attempts"]}
+    if card["done_at"] is None:
+        return {"state": "QUEUED", "attempts": card["attempts"], "error": card["last_error"]}
+    deliveries = many(
+        conn, "SELECT chat_id,sent_at,error,queued_at FROM mfg_message_deliveries WHERE source_event=:id", id=card["id"]
+    )
+    if not deliveries:
+        return {"state": "UNCONFIGURED", "attempts": card["attempts"]}
+    if any(d["error"] for d in deliveries):
+        state = "FAILED"
+    elif all(d["sent_at"] for d in deliveries):
+        state = "SENT"
+    else:
+        state = "SENDING"
+    return {
+        "state": state,
+        "attempts": card["attempts"],
+        "error": next((d["error"] for d in deliveries if d["error"]), None),
+        "sent_at": max((d["sent_at"] for d in deliveries if d["sent_at"]), default=None),
+    }
+
+
+def resend(conn, report_id, reason, user):
+    """A new card with a new Feishu uuid. Only for reports whose earlier message is not confirmed."""
+    context = report_context(conn, report_id)
+    if context["state"] != "RENDERED":
+        raise AppError("ledger_report_pending", "报告尚未生成", 409)
+    state = notification(conn, report_id)
+    if state["state"] == "SENT":
+        raise AppError("ledger_already_sent", "该报告的飞书消息已发送成功", 409)
+    if state["state"] in {"QUEUED", "SENDING"}:
+        raise AppError("ledger_send_in_progress", "飞书消息仍在发送，请稍后查看结果", 409)
+    key = f"ledger-report:{report_id}:resend:{uuid4()}"
+    enqueue(conn, "card.ledger_report", key, report_card(context))
+    audit(conn, "ledger.report_resend", str(report_id), actor=user["id"], detail={"reason": reason})
+    return {"report_id": str(report_id), "queued": True}
+
+
+def progress(conn, limit=100, sn=None):
+    """Site screen rows: open cycles and anything changed in the last 7 days."""
+    rows = many(
+        conn,
+        """SELECT p.*,c.state AS cycle_state,c.n,s.revision,s.overall,s.submitted_at,s.executor_name,
+        r.id AS report_id,r.state AS report_state
+        FROM mfg_ledger_progress p JOIN mfg_ledger_cycles c ON c.cycle_id=p.cycle_id
+        LEFT JOIN LATERAL (SELECT * FROM mfg_ledger_submissions WHERE cycle_id=p.cycle_id
+          ORDER BY revision DESC LIMIT 1) s ON true
+        LEFT JOIN mfg_ledger_reports r ON r.submission_id=s.id
+        WHERE (CAST(:sn AS text) IS NULL OR p.sn=:sn)
+          AND (c.state<>'CLOSED' OR p.updated_at>now()-interval '7 days')
+        ORDER BY p.updated_at DESC LIMIT :limit""",
+        sn=sn,
+        limit=limit,
+    )
+    for row in rows:
+        if row["revision"] is None:
+            row["submission_state"] = "NOT_SUBMITTED"
+        elif row["submitted_basis"] != row["basis_digest"]:
+            row["submission_state"] = "NEW_RECORDS_AFTER_SUBMISSION"
+        else:
+            row["submission_state"] = "SUBMITTED"
+        row["notification"] = notification(conn, row["report_id"]) if row["report_id"] else None
+        row["formal_statistics_eligible"] = False
+    return {"items": rows, "as_of": datetime.now(UTC)}

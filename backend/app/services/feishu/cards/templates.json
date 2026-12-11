@@ -93,6 +93,40 @@
       "minimum": "最低版本"
     }
   },
+  "card.ledger_report": {
+    "title": "整机测试报告已生成",
+    "color": "blue",
+    "groups": [
+      "LINE",
+      "QA"
+    ],
+    "button": "查看报告",
+    "fields": {
+      "sn": "SN",
+      "model": "机型",
+      "overall": "整体结论",
+      "revision": "报告版本",
+      "counts": "项目统计",
+      "pending_items": "待测试项目",
+      "executor": "执行者",
+      "station": "工位",
+      "approval": "数据审批"
+    }
+  },
+  "card.ledger_retest": {
+    "title": "整机复测提醒",
+    "color": "orange",
+    "groups": [
+      "LINE"
+    ],
+    "button": "查看整机",
+    "fields": {
+      "sn": "SN",
+      "executor": "执行者",
+      "revision": "报告版本",
+      "items": "待复测项目（原结论）"
+    }
+  },
   "alert": {
     "title": "量产系统告警",
     "color": "red",
