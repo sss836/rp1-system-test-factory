@@ -81,7 +81,7 @@ def test_void_restores_previous_head():
 def test_report_mapping_never_prints_failure_and_counts_not_applicable_as_pass():
     states = core.project([event(verdict="通过"), event("SYS-007", verdict="不通过", wall=2)], CYCLE)
     lines, overall = core.report_lines(CATALOG, states)
-    assert [line["display"] for line in lines] == ["通过", "待测试", "通过（不适用）"]
+    assert [line["display"] for line in lines] == ["通过", "需复测", "通过（不适用）"]
     assert [line["original"] for line in lines] == ["通过", "不通过", "未测试"]
     assert overall == "部分功能待测试"
     all_pass = core.project([event(verdict="通过"), event("SYS-007", verdict="不适用", wall=2)], CYCLE)
@@ -128,3 +128,13 @@ def test_event_hash_is_pinned_with_the_desktop_copy():
         summary={"entry": {"value": 1.5, "note": "零位"}},
     )
     assert event["event_id"] == "dccef6cef1459f8a657123a96ac41ef4354b8c1983994157bb74e39ac389205f"
+
+@pytest.mark.parametrize(("verdict", "display"), [
+    (None, "未测试"), ("不通过", "需复测"), ("中断", "需复测"), ("待复核", "待复核"),
+    ("不适用", "通过（不适用）"), ("通过", "通过"),
+])
+def test_public_report_keeps_missing_retest_and_review_separate(verdict, display):
+    states = core.project([event(verdict=verdict)] if verdict else [], CYCLE)
+    lines, overall = core.report_lines(CATALOG[:1], states)
+    assert lines[0]["display"] == display
+    assert overall == ("通过" if verdict in core.PASSING else "部分功能待测试")

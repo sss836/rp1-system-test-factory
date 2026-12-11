@@ -129,7 +129,7 @@ def test_final_submission_report_and_feishu(business_app, remote, monkeypatch):
     receipt = response.json()["data"]
     assert receipt["overall"] == "部分功能待测试" and receipt["revision"] == 1
     shown = {row["row_key"]: row["display"] for row in receipt["report_rows"]}
-    assert shown["SYS-007"] == "待测试" and shown["SYS-011"] == "通过（不适用）"
+    assert shown["SYS-007"] == "需复测" and shown["SYS-011"] == "通过（不适用）"
     assert "不通过" not in json.dumps(receipt["report_rows"], ensure_ascii=False)
     # Same key or same basis: the same receipt, no second revision.
     assert submit(client, ledger, ["SYS-007"], key).json()["data"] == receipt
@@ -145,7 +145,7 @@ def test_final_submission_report_and_feishu(business_app, remote, monkeypatch):
     # The snapshot keeps the original verdict; the printed text does not.
     assert submission["effective_rows"]["SYS-007"]["verdict"] == "不通过"
     printed = json.dumps(report_text(context), ensure_ascii=False)
-    assert "不通过" not in printed and "部分功能待测试" in printed and "原始实测摘要" not in printed
+    assert "不通过" not in printed and "需复测 1 项" in printed and "原始实测摘要" not in printed
 
     pdf = client.get(f"{BASE}{SN}/reports/{receipt['report_id']}.pdf")
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
@@ -154,11 +154,11 @@ def test_final_submission_report_and_feishu(business_app, remote, monkeypatch):
     sent = remote[1].get("/_fake/messages").json()["items"]
     cards = [json.loads(m["content"]) for m in sent]
     titles = sorted(c["header"]["title"]["content"] for c in cards)
-    assert titles == ["整机复测提醒", "整机测试报告已生成", "整机测试报告已生成"]
+    assert titles == ["整机待办提醒", "整机测试报告已生成", "整机测试报告已生成"]
     report_cards = [c for c in cards if c["header"]["title"]["content"] == "整机测试报告已生成"]
     assert all("不通过" not in json.dumps(c, ensure_ascii=False) for c in report_cards)
     assert any(".pdf" in json.dumps(c) for c in report_cards)
-    retest = next(c for c in cards if c["header"]["title"]["content"] == "整机复测提醒")
+    retest = next(c for c in cards if c["header"]["title"]["content"] == "整机待办提醒")
     assert "原结论：不通过" in json.dumps(retest, ensure_ascii=False)
     # The executor who submitted with pending items is @mentioned; report cards mention no one.
     with engine.connect() as conn:
@@ -169,7 +169,7 @@ def test_final_submission_report_and_feishu(business_app, remote, monkeypatch):
         )["feishu_user_id"]
     assert executor and {"tag": "markdown", "content": f'<at id="{executor}"></at>'} in retest["elements"]
     assert all("<at " not in json.dumps(c) for c in report_cards)
-    assert next(m for m in sent if "整机复测提醒" in m["content"])["receive_id"] == "fake-line"
+    assert next(m for m in sent if "整机待办提醒" in m["content"])["receive_id"] == "fake-line"
     listing = client.get(f"{BASE}{SN}/reports").json()["data"]["items"]
     assert listing[0]["notification"]["state"] == "SENT"
 

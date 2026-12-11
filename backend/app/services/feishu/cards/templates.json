@@ -107,14 +107,14 @@
       "overall": "整体结论",
       "revision": "报告版本",
       "counts": "项目统计",
-      "pending_items": "待测试项目",
+      "pending_items": "待办项目",
       "executor": "执行者",
       "station": "工位",
       "approval": "数据审批"
     }
   },
   "card.ledger_retest": {
-    "title": "整机复测提醒",
+    "title": "整机待办提醒",
     "color": "orange",
     "groups": [
       "LINE"
@@ -124,7 +124,7 @@
       "sn": "SN",
       "executor": "执行者",
       "revision": "报告版本",
-      "items": "待复测项目（原结论）"
+      "items": "待办项目（原结论）"
     }
   },
   "alert": {

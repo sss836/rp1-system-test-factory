@@ -613,7 +613,7 @@ def render_report(conn, report_id):
         id=report_id,
     )
     enqueue(conn, "card.ledger_report", f"ledger-report:{report_id}", report_card(context))
-    pending = [line for line in context["report_rows"] if line["display"] == "待测试"]
+    pending = [line for line in context["report_rows"] if line["display"] in (*core.OPEN_DISPLAYS, core.LEGACY_PENDING)]
     if pending:
         enqueue(
             conn,
@@ -635,7 +635,8 @@ def render_report(conn, report_id):
 
 def report_card(context):
     rows = context["report_rows"]
-    tally = {label: sum(1 for x in rows if x["display"] == label) for label in ("通过", "通过（不适用）", "待测试")}
+    labels = ("通过", "通过（不适用）", *core.OPEN_DISPLAYS, core.LEGACY_PENDING)
+    tally = {label: sum(x["display"] == label for x in rows) for label in labels}
     return {
         "sn": context["sn"],
         "report_id": str(context["id"]),
@@ -643,7 +644,10 @@ def report_card(context):
         "overall": context["overall"],
         "revision": f"r{context['revision']}" + ("（更新版，替代此前版本）" if context["revision"] > 1 else ""),
         "counts": "，".join(f"{label} {n} 项" for label, n in tally.items() if n),
-        "pending_items": "、".join(f"{x['row_key']} {x['name']}" for x in rows if x["display"] == "待测试") or None,
+        "pending_items": "、".join(
+            f"{x['row_key']} {x['name']}（{x['display']}）"
+            for x in rows if x["display"] in (*core.OPEN_DISPLAYS, core.LEGACY_PENDING)
+        ) or None,
         "executor": context["executor_name"],
         "station": context["station_id"],
         "approval": APPROVAL_NOTE,

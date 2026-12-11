@@ -20,7 +20,9 @@ import re
 
 VERDICTS = ("通过", "不通过", "中断", "待复核", "不适用")
 KINDS = ("measurement", "manual", "void")
-# Report display: anything not passed and not marked not-applicable is "待测试".
+# New snapshots distinguish missing evidence, retesting and review. Keep old snapshot labels readable.
+OPEN_DISPLAYS = ("未测试", "需复测", "待复核")
+LEGACY_PENDING = "待测试"
 PASSING = frozenset({"通过", "不适用"})
 HASHED = (
     "sn",
@@ -292,11 +294,13 @@ def readiness(catalog, states) -> dict:
 def display_verdict(item, state):
     """Report wording only. The original verdict is kept next to it in every snapshot."""
     verdict = state["verdict"] if state and state["status"] == "有效" else "未测试"
+    if state and state["status"] == "冲突":
+        return "待裁决"  # preview only: check_final_submission blocks unresolved conflicts
     if not item["applicable"] or verdict == "不适用":
         return "通过（不适用）"
-    if verdict == "通过":
-        return "通过"
-    return "待测试"
+    if verdict in ("不通过", "中断"):
+        return "需复测"
+    return verdict
 
 
 def report_lines(catalog, states):
@@ -316,7 +320,7 @@ def report_lines(catalog, states):
                 "head": state["head"] if state else None,
             }
         )
-    overall = "部分功能待测试" if any(line["display"] == "待测试" for line in lines) else "通过"
+    overall = "部分功能待测试" if any(line["display"] not in ("通过", "通过（不适用）") for line in lines) else "通过"
     return lines, overall
 
 
