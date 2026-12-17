@@ -1,5 +1,16 @@
+import importlib.util
 from contextlib import closing
 from pathlib import Path
+
+import pytest
+
+# The original M3 contract job intentionally uses a desktop older than the ledger.
+# When the integration checkout is present, any import or fixture error must fail.
+if importlib.util.find_spec("rp1_monitor.ledger_evidence") is None:
+    pytest.skip(
+        "Requires the desktop source and tests. See docs/ledger-recovery.md",
+        allow_module_level=True,
+    )
 
 from rp1_monitor import ledger_evidence as evidence
 from rp1_monitor import ledger_sync as ledger
@@ -152,7 +163,6 @@ def test_recover(business_app, system, tmp_path):
 
 
 def test_resume(business_app, system, tmp_path):
-    import pytest
 
     http, app, login = business_app
     login("MFG_OPERATOR")
@@ -277,8 +287,6 @@ def test_collect_prior_sealed_files_and_ignore_other_samples(system):
 def test_corruption_isolation_cycle_and_unverified_rows(
     business_app, system, tmp_path, monkeypatch
 ):
-    import pytest
-
     from app.config import settings
 
     http, _, login = business_app

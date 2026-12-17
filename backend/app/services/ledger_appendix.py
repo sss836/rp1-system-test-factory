@@ -5,12 +5,11 @@ import math
 from io import BytesIO
 from xml.sax.saxutils import escape
 
+from app.services.ledger_backup import content
 from reportlab.graphics.shapes import Circle, Drawing, Line, String
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Image, PageBreak, Paragraph, Spacer
-
-from app.services.ledger_backup import content
 
 
 def number(x):

@@ -9,15 +9,14 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Path, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import run_in_threadpool
-
 from app.api.routes.access import Key, Operator, Quality, Reader, bounded_body
 from app.api.routes.ledger_backup import router as backup_router
 from app.core.errors import AppError, ok
 from app.services import robot_ledger, software
 from app.services.business_db import idempotent
+from fastapi import APIRouter, Header, Path, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/factory/robot-ledgers")
 router.include_router(backup_router)

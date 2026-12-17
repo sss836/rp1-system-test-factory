@@ -1,3 +1,4 @@
+import inspect
 import os
 import secrets
 from contextlib import closing
@@ -78,6 +79,12 @@ def sample_export(tmp_path):
         store.save_estop_pairing("000Syn", "fail")
         store.save_report_edits("000Syn", [], station_id="PC-01")
         path = Path(store.export_result_summary("000Syn", tmp_path / "export"))
+    # The pinned M3 exporter predates this keyword. New exporters require an uploader.
+    uploader = (
+        {"report_uploader": "隔离验证员"}
+        if "report_uploader" in inspect.signature(result_upload).parameters
+        else {}
+    )
     meta, raw = result_upload(
         path,
         source="PC-01",
@@ -87,6 +94,6 @@ def sample_export(tmp_path):
         completed=True,
         submit=True,
         reason="模拟契约测试",
-        report_uploader="隔离验证员",
+        **uploader,
     )
     return meta, raw, Path(str(path) + ".trace.json").read_bytes()
