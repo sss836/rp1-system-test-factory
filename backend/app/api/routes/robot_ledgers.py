@@ -9,15 +9,18 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-from app.api.routes.access import Key, Operator, Quality, Reader, bounded_body
-from app.core.errors import AppError, ok
-from app.services import robot_ledger, software
-from app.services.business_db import idempotent
 from fastapi import APIRouter, Header, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from app.api.routes.access import Key, Operator, Quality, Reader, bounded_body
+from app.api.routes.ledger_backup import router as backup_router
+from app.core.errors import AppError, ok
+from app.services import robot_ledger, software
+from app.services.business_db import idempotent
+
 router = APIRouter(prefix="/factory/robot-ledgers")
+router.include_router(backup_router)
 MAX_BATCH_BYTES = 4 * 1024**2
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 OptionalKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
@@ -99,6 +102,7 @@ def read(
     cycle: Annotated[int | None, Query(ge=1, le=9999)] = None,
     after: Annotated[list[str] | None, Query(max_length=4096)] = None,
     summaries: bool = True,
+    summary_ids: Annotated[list[Hex64] | None, Query(min_length=1,max_length=16)] = None,
 ):
     """``cycle`` is the cycle number n of ``<SN>#n``; ``#`` is not usable inside URLs.
 
@@ -107,7 +111,16 @@ def read(
     """
     cycle_id = robot_ledger.core.cycle_id_for(sn, cycle) if cycle else None
     with request.app.state.engine.connect() as conn:
-        return ok(robot_ledger.read(conn, sn, cycle_id, after, summaries=summaries))
+        result = robot_ledger.read(conn, sn, cycle_id, after, summaries=summaries)
+        if summary_ids:
+            return ok({"cycle_id":result["cycle"]["cycle_id"],
+                       "events":[e for e in result["events"] if e["event_id"] in summary_ids]})
+        result["backup_contract"] = 1
+        if not summaries and not after and not cycle:
+            from app.services.inspection import snapshots
+
+            result["inspections"] = snapshots(conn, sn)
+        return ok(result)
 
 
 @router.post("/{sn}/events")

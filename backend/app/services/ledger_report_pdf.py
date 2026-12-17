@@ -13,7 +13,6 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from app.services import ledger_core as core
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -22,6 +21,9 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from app.services import deploy_revision
+from app.services import ledger_core as core
 
 FORBIDDEN = "不通过"
 DISPLAY = ("通过", "通过（不适用）", *core.OPEN_DISPLAYS, core.LEGACY_PENDING)
@@ -69,6 +71,8 @@ def report_text(context):
         ("数据审批", approval),
         ("依据记录", f"{context['event_count']} 条 · {context['basis_digest'][:16]}"),
     ]
+    deployment = next((r.get("deployment") for r in rows if r["row_key"] == "SYS-001"), None)
+    header.append(("部署提交号", deploy_revision.display(deployment)))
     items = [(str(i), row["row_key"], row["name"], row["display"]) for i, row in enumerate(rows, 1)]
     notes = [NOTE_NA]
     meanings = {"未测试": "未测试表示本轮没有该项目的有效测试记录。",
@@ -108,7 +112,8 @@ def render(context) -> bytes:
     )
     width = A4[0] - 32 * mm
     meta = Table(
-        [[cell(k), cell(v), cell(k2), cell(v2)] for (k, v), (k2, v2) in zip(header[0::2], header[1::2])],
+        [[cell(k), cell(v), cell(k2), cell(v2)] for (k, v), (k2, v2) in zip(header[:-1:2], header[1:-1:2])]
+        + [[cell(header[-1][0]), cell(header[-1][1]), "", ""]],
         colWidths=[width * 0.14, width * 0.36, width * 0.14, width * 0.36],
     )
     grid = TableStyle(
@@ -120,6 +125,7 @@ def render(context) -> bytes:
         ]
     )
     meta.setStyle(grid)
+    meta.setStyle(TableStyle([("SPAN", (1, -1), (3, -1))]))
     table = Table(
         [[cell("序号"), cell("项目编号"), cell("测试内容"), cell("结果")]]
         + [[cell(x) for x in item] for item in items],
@@ -133,5 +139,8 @@ def render(context) -> bytes:
     table.setStyle(style)
     story = [Paragraph(escape(title), heading), meta, Spacer(1, 6 * mm), table, Spacer(1, 4 * mm)]
     story += [Paragraph(escape(note), body) for note in notes]
+    if context.get("backup"):
+        from app.services.ledger_appendix import appendix
+        story.extend(appendix(context, name, width))
     doc.build(story)
     return buffer.getvalue()

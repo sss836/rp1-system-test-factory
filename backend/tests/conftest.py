@@ -87,5 +87,6 @@ def sample_export(tmp_path):
         completed=True,
         submit=True,
         reason="模拟契约测试",
+        report_uploader="隔离验证员",
     )
     return meta, raw, Path(str(path) + ".trace.json").read_bytes()

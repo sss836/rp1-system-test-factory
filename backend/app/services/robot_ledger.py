@@ -15,9 +15,19 @@ from uuid import uuid4
 from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError
+from app.services import deploy_revision
 from app.services import ledger_core as core
 from app.services.archive_files import publish, verified_file
-from app.services.business_db import digest, enqueue, json_value, lock, many, need, one, query
+from app.services.business_db import (
+    digest,
+    enqueue,
+    json_value,
+    lock,
+    many,
+    need,
+    one,
+    query,
+)
 from app.services.result_csv import CATALOG
 
 PROJECT_ROWS = [(r["case_code"], r["test_name"]) for r in CATALOG["rows"] if r["level"] == "项目"]
@@ -318,7 +328,8 @@ def read(conn, sn, cycle_id=None, after=None, *, summaries=True):
         "cycle": {k: cycle[k] for k in ("cycle_id", "state", "n", "opened_at", "opened_reason")},
         "model": model,
         "events": [
-            e if summaries else dict(e, summary=None) for e in events if e["event_id"] not in after_ids
+            e if summaries or e["row_key"] == deploy_revision.ROW else dict(e, summary=None)
+            for e in events if e["event_id"] not in after_ids
         ],
         "event_count": len(events),
         "basis_digest": core.basis_digest(events, cycle["cycle_id"]),
@@ -514,6 +525,7 @@ def final_submit(conn, sn, cycle_id, body, user, station, version):
         if not linked or linked["serial_number"] != sn:
             raise AppError("ledger_archive_mismatch", "关联的结果归档不属于该 SN", 422)
     lines, overall = core.report_lines(catalog, states)
+    deploy_revision.freeze(lines, states, events)
     revision = (
         one(
             conn,
@@ -553,6 +565,8 @@ def final_submit(conn, sn, cycle_id, body, user, station, version):
         id=report_id,
         s=submission_id,
     )
+    query(conn, """INSERT INTO mfg_ledger_report_backups(report_id,cycle_id,fingerprint)
+        SELECT :r,cycle_id,fingerprint FROM mfg_ledger_backups WHERE cycle_id=:c""",r=report_id,c=cycle_id)
     if cycle["state"] != "SUBMITTED":
         query(conn, "UPDATE mfg_ledger_cycles SET state='SUBMITTED' WHERE cycle_id=:c", c=cycle_id)
     enqueue(conn, "ledger.report.render", f"ledger-render:{report_id}", {"report_id": report_id, "sn": sn})
@@ -600,6 +614,10 @@ def render_report(conn, report_id):
     if report is None or report["state"] == "RENDERED":
         return
     context = report_context(conn, report_id)
+    from app.services.ledger_backup import inventory, summarize
+    pinned=inventory(conn, context["cycle_id"], report_id)
+    if pinned:
+        context["backup"]=summarize(pinned)
     data = render(context)
     relative = f"ledger-reports/{context['sn']}/{context['cycle_n']}/r{context['revision']}-{report_id}.pdf"
     publish(relative, data)
