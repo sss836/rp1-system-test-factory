@@ -79,7 +79,7 @@ async def upload(
     }:
         raise AppError("invalid_content_type", "需要 CSV 原件", 415)
     production_source(p.source_kind)
-    session_workstation(request, p.source_id)
+    # A report may be submitted from any workstation. Its source belongs to the CSV.
     partial = request.url.path.endswith("/partial")
     raw = await bounded_body(request, MAX_CSV_BYTES)
     version = request.headers.get("X-RP1-Client-Version")

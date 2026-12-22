@@ -1,4 +1,4 @@
-"""T4: the session's workstation wins over request bodies; one installation per number."""
+"""Presence uses the session workstation. Archives preserve the submitted report."""
 
 from uuid import uuid4
 
@@ -27,10 +27,10 @@ def presence(client, installation, **body):
     )
 
 
-def upload(client, export, source):
+def upload(client, export, source, path=ARCHIVES):
     meta, raw, _ = export
     return client.post(
-        ARCHIVES,
+        path,
         params=meta | {"source_id": source, "sha256": digest(raw), "size_bytes": len(raw)},
         content=raw,
         headers={"Idempotency-Key": uuid4().hex, "Content-Type": "text/csv"},
@@ -42,17 +42,34 @@ def station(app, source):
         return one(conn, "SELECT * FROM mfg_stations WHERE source_id=:s", s=source)
 
 
-def test_impersonating_another_workstation_is_rejected(business_app, sample_export):
+def test_presence_cannot_claim_another_workstation(business_app):
     client, app, login = business_app
     login("MFG_OPERATOR")
     bind_session(app, client, "PC-01")
     response = presence(client, str(uuid4()), source_id="PC-02")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "workstation_mismatch"
-    rejected = upload(client, sample_export, "PC-02")
-    assert rejected.status_code == 409
-    assert rejected.json()["error"]["code"] == "workstation_mismatch"
     assert station(app, "PC-02") is None
+
+
+@pytest.mark.parametrize("path", [ARCHIVES, ARCHIVES + "/partial"])
+def test_operator_can_upload_another_stations_report(business_app, sample_export, path):
+    client, app, login = business_app
+    operator = login("MFG_OPERATOR")
+    bind_session(app, client, "PC-02")
+    response = upload(client, sample_export, "PC-01", path)
+    assert response.status_code == 201, response.text
+    receipt = response.json()["data"]
+    assert receipt["source_id"] == "PC-01"
+    assert "warning" not in receipt
+    archive = ARCHIVES + "/" + receipt["id"]
+    assert client.get(archive + "/file").content == sample_export[1]
+    assert client.get(archive).json()["data"]["submitted_by"] == operator
+    assert station(app, "PC-01")["installation_id"] is None
+    # A mismatched query and CSV still mean the report itself is inconsistent.
+    invalid = upload(client, sample_export, "PC-02", path)
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "invalid_17_column_csv"
 
 
 def test_second_installation_with_the_same_number_is_rejected(business_app):

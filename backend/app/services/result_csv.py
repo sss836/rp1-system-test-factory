@@ -101,7 +101,7 @@ def parse_result_csv(body: bytes, source_id: str, source_kind: str) -> dict:
                 invalid("同一文件出现重复记录编号；父子项与复测须使用各自记录编号。")
             identities.add(record_id)
             if station != source_id:
-                invalid(f"CSV第{line}行上位机编号与登录来源不一致。")
+                invalid(f"CSV第{line}行上位机编号与文件提交信息不一致。")
             if not sn or len(sn) > 200 or sn != sn.strip() or any(ord(c) < 32 for c in sn):
                 invalid(f"CSV第{line}行样品SN无效。")
             if model not in {"24轴", "28轴"}:
