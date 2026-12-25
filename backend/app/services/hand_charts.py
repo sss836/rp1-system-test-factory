@@ -160,7 +160,7 @@ def _select(side, row, sn, robot, documents):
             raise ValueError("灵巧手身份无效")
         verdict, _ = dexhand_evaluation.evaluate(raw)
         verified = verdict == "通过" and row["actual_result"].startswith(
-            proof.description(raw, digest) + " "
+            proof.description(raw, digest) + " 通信 "
         )
         base.update(
             device=raw["device"],

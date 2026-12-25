@@ -243,3 +243,57 @@ def test_hand_installation_scope_reflash_freeze_and_policy(desk, business_app):
     ).decode()
     assert "左手通信与反馈" in content and "右手通信与反馈" in content and "V1.22" in content
     assert left["serial"] in content and next_left["id"] in content
+
+
+@pytest.mark.parametrize("desk", [28], indirect=True)
+def test_auto_replacement_and_first_read_need_no_manual_registration(desk, business_app):
+    from uuid import uuid4
+
+    from rp1_monitor import dexhand_proof as proof
+    from test_backup import as_station
+    from test_hand_qualification import example_device, qualified
+
+    http, app, api, store, uid, *_ = desk
+    assert http.post(BASE + "/identity", json={"robot_id": "RP-1", "archive_id": "arc"}).is_success
+    business_app[2]("MFG_ADMIN")
+    previous = dict(
+        id=str(uuid4()),
+        side="left",
+        reason="历史安装",
+        operation="bind",
+        robot_id="RP-1",
+        serial="A" + example_device()["serial"][1:],
+        version=122,
+        hardware="H6E001",
+        previous=None,
+    )
+    assert http.post(BASE + "/hands/installations", json=previous).is_success
+    uid = business_app[2]("MFG_OPERATOR")
+    as_station(app, http, "PC-01")
+    policy = ledger_sync.sync_backend(store, api, SN, owner=uid)["hand_policy"]
+    for side in ("left", "right"):
+        raw = qualified(SN, side)
+        raw.update(proof.association(policy, side, raw["device"]))
+        if side == "left":
+            raw["previous_serial"] = previous["serial"]
+        assert store.save_dexhand(SN, "RP-1", "ros2", raw)["verdict"] == "通过"
+    ledger_sync.record_local(store, SN)
+    s = ledger_sync.sync_backend(store, api, SN, owner=uid)
+    b = ledger_evidence.sync(store, api, SN, s, uid)
+    assert b["complete"] and not s["hand_issues"]
+    assert s["hand_policy"] == policy
+    reply = ledger_sync.final_submit(
+        store,
+        api,
+        SN,
+        acknowledged=[r["row_key"] for r in s["readiness"]["pending"]],
+        tester="张三",
+        uploader="李四",
+        owner=uid,
+        expected=ledger_sync.review_basis(s),
+        backup=b,
+    )
+    with app.state.engine.begin() as conn:
+        plots = results.detail(conn, reply["archive_id"])["hand_charts"]
+        assert [p["device"] for p in plots] == [example_device(side) for side in ("left", "right")]
+        assert all(p["verified"] and p["installation"] is None for p in plots)
