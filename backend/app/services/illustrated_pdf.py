@@ -794,6 +794,172 @@ class Print:
         )
         self.end()
 
+    def hand_page(self, hand):
+        side = "左手" if hand["side"] == "left" else "右手"
+        samples = hand["samples"]
+        self.start_detail(
+            f"灵巧手    /    {side}六轴轨迹",
+            f"{hand['bus']}    /    节点 {hand['node']}    /    {len(samples)} 个采样点    /    采集结束 {hand['ended_at']}",
+            "灵巧手动作    /    SYS-013",
+        )
+        self.box(L, 136, WIDTH, 32, MIST)
+        for x, value in zip(
+            (10, 138, 258, 384),
+            (
+                f"位置帧  {hand['position_frames']}",
+                f"状态帧  {hand['status_frames']}",
+                "起始失能  " + ("确认" if hand["baseline"] else "未确认"),
+                "结束失能  " + ("确认" if hand["disabled"] else "未确认"),
+            ),
+        ):
+            self.t(L + x, 156, value, 10, INK, True)
+        self.t(L, 191, "位置    /    满程 10000", 11, INK, True)
+        for x, ink, label in ((R - 136, BLUE, "目标"), (R - 64, TEAL, "实测")):
+            self.line(x, 187, x + 23, ink=ink, weight=1.8)
+            self.t(x + 29, 191, label, 10, ink, True)
+        start = L + 157
+        span = R - start - 6
+        for i, axis in enumerate(hand["axes"]):
+            y = 210 + 84 * i
+            travel = axis["travel"] if axis["travel"] is not None else "—"
+            error = axis["max_error"] if axis["max_error"] is not None else "—"
+            self.t(L, y + 10, axis["name"], 11, INK, True)
+            self.t(L, y + 28, f"往返 {travel}    /    要求 {axis['limit']}", 9, SOFT)
+            self.t(L, y + 44, f"最大偏差 {error}    故障码 {axis['fault']}", 9, SOFT)
+            self.box(L, y + 53, 122, 5, MIST)
+            if axis["travel"] is not None:
+                self.box(L, y + 53, 122 * axis["travel"] / 10000, 5, TEAL)
+            k = L + 122 * axis["limit"] / 10000
+            self.line(k, y + 50, k, y + 61, INK, 1)
+            for j in range(6):
+                x = start + span * j / 5
+                self.line(x, y, x, y + 60)
+                if i == 5:
+                    self.t(x, y + 77, f"{2 * j} s", 8, SOFT, align="center")
+            for h in (0, 30, 60):
+                self.line(start, y + h, start + span)
+            for index, ink in ((1, BLUE), (2, TEAL)):
+                prev = None
+                for sample in samples:
+                    t, v = sample[0], sample[index][i]
+                    if v is None:
+                        prev = None
+                        continue
+                    x, y1 = start + span * t / 10, y + 60 - 60 * v / 10000
+                    if prev is not None and t - prev[0] <= 0.101:
+                        self.line(prev[1], prev[2], x, y1, ink, 1.15)
+                    else:
+                        self.box(x - 0.6, y1 - 0.6, 1.2, 1.2, ink)
+                    prev = t, x, y1
+        self.t(
+            L,
+            731,
+            "拇指侧摆 0–2 秒    /    拇指屈伸 2–4 秒    /    四指波浪 4–10 秒。最大偏差仅供参考。",
+            9,
+            SOFT,
+        )
+        self.t(L, 750, "行程条刻线为最低要求。缺失的反馈不插值，采样不连续时不计算行程。", 9, SOFT)
+        self.t(L, 769, "原件 SHA-256    " + hand["sha256"], 8, SOFT, limit=WIDTH)
+        self.end()
+
+    def hand_signals(self, hand):
+        from app.services.dexhand_proof import version
+
+        label = "左手" if hand["side"] == "left" else "右手"
+        d = hand["device"]
+        log = hand["health"]
+        self.start_detail(
+            f"灵巧手    /    {label}通信与反馈",
+            f"DH116S    /    {d['serial']}    /    {version(d['version'])}    /    {hand['bus']} · 1",
+            "通信及采集    /    SYS-013",
+        )
+        self.box(L, 135, WIDTH, 34, MIST)
+        self.t(
+            L + 10,
+            156,
+            f"通信{'正常' if log['ok'] else '未核实'}    {log['successful']} / {log['attempted']}    {log['duration']:.1f} 秒",
+            10,
+            INK,
+            True,
+        )
+
+        def fmt(v):
+            return f"{v:.3f}" if v is not None else "—"
+
+        self.t(
+            R - 10,
+            156,
+            f"P50  {fmt(log['p50'])}     P95  {fmt(log['p95'])}     MAX  {fmt(log['maximum'])} ms",
+            10,
+            BLUE,
+            True,
+            "right",
+        )
+
+        def trace(x, y, w, h, times, values, duration, limit, ink):
+            low = min(0, *values)
+            high = max(1, *values)
+            self.box(x, y, w, h, MIST)
+            zero = y + h * high / (high - low)
+            self.line(x, zero, x + w)
+            last = None
+            for t, v in zip(times, values):
+                px = x + w * t / duration
+                py = y + h * (high - v) / (high - low)
+                if last and t - last[0] <= limit:
+                    self.line(last[1], last[2], px, py, ink, 0.92)
+                else:
+                    self.box(px - 0.5, py - 0.5, 1, 1, ink)
+                last = t, px, py
+
+        points = log["points"]
+        if points:
+            duration = max(30, log["duration"], points[-1][0])
+            self.t(L, 189, "通信往返延迟  /  ms", 10, SOFT, True)
+            self.t(R, 189, f"0–{duration:.1f} 秒", 9, SOFT, align="right")
+            trace(
+                L,
+                199,
+                WIDTH,
+                56,
+                [p[0] for p in points],
+                [p[1] for p in points],
+                duration,
+                0.2,
+                BLUE,
+            )
+        self.t(
+            L,
+            276,
+            "计数增量    "
+            + "    ".join(f"{k}  {v if v is not None else '—'}" for k, v in log["delta"].items()),
+            8,
+            SOFT,
+            limit=WIDTH,
+        )
+        if hand.get("signals"):
+            self.t(L, 307, "六轴反馈  /  0–10 秒", 11, INK, True)
+            times = [s[0] for s in hand["samples"]]
+            for col, (title, ink) in enumerate(
+                (("速度 · SDK 位置量", BLUE), ("电流 · SDK 原值", TEAL), ("状态字", SOFT))
+            ):
+                x = L + 79 + col * 148
+                self.t(x, 325, title, 9, ink, True)
+                for i, axis in enumerate(hand["axes"]):
+                    y = 338 + i * 60
+                    values = [s[col][i] for s in hand["signals"]]
+                    if col == 0:
+                        self.t(L, y + 19, axis["name"], 10, INK, True)
+                    trace(x, y, 132, 31, times, values, 10, 0.101, ink)
+                    self.t(x, y + 44, f"{min(values)}  ~  {max(values)}", 8, SOFT)
+        else:
+            self.t(L, 336, "未取得可核验的六轴信号，保留通信统计。", 10, AMBER)
+        self.t(L, 724, "曲线独立缩放。区间标注最小值和最大值。温度未采集。", 9, SOFT)
+        self.t(
+            L, 744, "安装记录    " + (hand.get("installation") or "未登记"), 9, SOFT, limit=WIDTH
+        )
+        self.end()
+
     def chapter_pages(self):
         tasks = []
         for offset in range(0, len(self.ctx.get("basic", [])), 9):
@@ -820,6 +986,11 @@ class Print:
             tasks.append((self.motor_writes, (m["readbacks"][start : start + 28],)))
         if self.ctx.get("angles"):
             tasks.append((self.angle_page, ()))
+        for hand in self.ctx.get("hand_charts", []):
+            if hand.get("axes"):
+                tasks.append((self.hand_page, (hand,)))
+            if hand.get("health") and hand.get("device"):
+                tasks.append((self.hand_signals, (hand,)))
         if self.ctx.get("extra"):
             tasks.append((self.other_page, ()))
         return tasks

@@ -534,7 +534,22 @@ def summarize(records):
 def details(conn, sn, n):
     cid = scope(sn, n)
     data = ledger.read(conn, sn, cid)
-    result = summarize(inventory(conn, cid))
+    snaps = inventory(conn, cid)
+    result = summarize(snaps)
+    robot = (data["identity"] or {}).get("robot_id")
+    if (
+        robot
+        and data.get("model") == "28轴"
+        and any(e["row_key"].startswith("SYS-013/") for e in data["events"])
+    ):
+        from app.services import hand_charts
+
+        states = ledger.core.project(
+            data["events"], cid, robot=robot, strict=True, reviewed=data["verified_reviews"]
+        )
+        result["hand_charts"] = hand_charts.read_charts(
+            conn, sn, cid, ledger.core.effective_for_report(states), data["events"], snaps, robot
+        )
     ids = {r["record_id"] for r in result["rows"] if r["record_id"]}
     for event in data["events"]:
         row = ledger.summary_row(event)

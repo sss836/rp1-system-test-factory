@@ -383,6 +383,7 @@ def same_motor_test(source, candidate, sn):
 
 
 def on_record(ctx, events, snaps):
+    from app.services import hand_charts
     from app.services import ledger_backup as backup
     from app.services.report_trace import manifest_checked
 
@@ -409,6 +410,7 @@ def on_record(ctx, events, snaps):
     robot = next(iter(robots)) if len(robots) == 1 else None
     ctx["device"] = robot if robot and re.fullmatch(r"[A-Za-z0-9_-]{2,32}", robot) else None
     facts_seen = set()
+    hand_docs = []
     params = set()
     angles = set()
     for snap in snaps:
@@ -430,6 +432,8 @@ def on_record(ctx, events, snaps):
             tables = backup.report_tables(
                 doc, m, ctx["sn"], approved=ctx.get("corrected_sources", ())
             )
+            if tables.get("dexhand_checks"):
+                hand_docs.append(hand_charts.evidence(tables))
             for row in doc["rows"]:
                 if (
                     row.get("row_key") == "SYS-004"
@@ -477,6 +481,8 @@ def on_record(ctx, events, snaps):
                         and z["observed_at"] in raw("SYS-006")
                     ):
                         angles.add(tuple(a))
+    if ctx.get("model") == "28轴" and robot and not ctx.get("simulated"):
+        ctx["hand_charts"] = hand_charts.charts(rows, ctx["sn"], robot, hand_docs)
     zero = zero_summary(ctx["report_rows"], events, ctx["model"], cid)
     if not (ctx.get("zero") or {}).get("axes") and zero.get("axes"):
         ctx["zero"] = zero

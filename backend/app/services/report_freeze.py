@@ -128,6 +128,10 @@ def collect(
                 tables = backup.verified_tables(conn, doc, m, sn, cid)
                 documents.append(doc)
                 docs.append((tables, m))
+        if model == "28轴" and not simulated and states.get("SYS-013", {}).get("verdict") == "通过":
+            from app.services import hand_charts
+
+            hand_charts.verify_submission(rows, sn, cid, robot, [t for t, _ in docs], body)
         facts = frozen_wireless.resolve(
             sn,
             robot,

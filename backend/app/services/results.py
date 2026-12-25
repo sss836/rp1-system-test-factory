@@ -266,6 +266,10 @@ def detail(conn, uid):
     details = project(conn, item, rows)
     item["zero"] = details["zero"]
     item["inspection"] = details["wifi"]
+    from app.services import hand_charts
+
+    if hands := hand_charts.archive_charts(conn, item):
+        item["hand_charts"] = hands
     latest = latest_snapshot(conn, uid)
     item["latest_report"] = {
         k: latest[k] for k in ("id", "submitted_at", "source_id", "revision", "client_version")

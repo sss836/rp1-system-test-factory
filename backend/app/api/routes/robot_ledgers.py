@@ -9,11 +9,11 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-from app.api.routes.access import Key, Operator, Quality, Reader, bounded_body
+from app.api.routes.access import Admin, Key, Operator, Quality, Reader, bounded_body
 from app.api.routes.ledger_backup import router as backup_router
 from app.core.errors import AppError, ok
 from app.core.record_limits import MOTOR_KEYS
-from app.services import robot_ledger, software
+from app.services import hand_policy, robot_ledger, software
 from app.services.business_db import idempotent
 from app.services.ledger_archive import person
 from app.services.upload_origin import UploadOrigin
@@ -103,6 +103,7 @@ class UnifiedSubmission(BaseModel):
     station_id: str | None = Field(None, max_length=100)
     acknowledged_rows: list[Annotated[str, Field(pattern=r"^SYS-[0-9]{3}$")]] = Field(max_length=64)
     ack_note: str = Field(default="", max_length=1000)
+    hand_digest: Hex64 | None = None
     wireless_records: list[dict] | None = None
     wireless_digest: Hex64 | None = None
 
@@ -221,6 +222,7 @@ def read(
         from app.services import sn_links
 
         result.update(
+            hand_policy=hand_policy.current(conn, sn),
             correction_contract=1,
             correction_identity_contract=1,
             corrected_sources=sn_links.sources(conn, sn, result["cycle"]["cycle_id"])
@@ -338,6 +340,25 @@ def correct_sn(sn: str, body: SerialCorrection, request: Request, user: Operator
         return ok(sn_links.confirm(conn, sn, body, user, UploadOrigin(request, None).station))
 
 
+@router.get("/{sn}/hands")
+def hands(sn: str, request: Request, user: Reader):
+    robot_ledger.valid_sn(sn)
+    with request.app.state.engine.connect() as conn:
+        return ok(hand_policy.current(conn, sn))
+
+
+@router.post("/{sn}/hands/rules")
+def hand_rule(sn: str, body: hand_policy.Rule, request: Request, user: Admin):
+    with request.app.state.engine.begin() as conn:
+        return ok(hand_policy.register(conn, sn, body, user))
+
+
+@router.post("/{sn}/hands/installations")
+def hand_installation(sn: str, body: hand_policy.Installation, request: Request, user: Quality):
+    with request.app.state.engine.begin() as conn:
+        return ok(hand_policy.register(conn, sn, body, user))
+
+
 @router.post("/{sn}/identity")
 def bind_identity(sn: str, body: Identity, request: Request, user: Operator):
     origin = UploadOrigin(request, body.station_id)
@@ -402,7 +423,7 @@ def unified_submission(
     station = origin.station or origin.installation or "MFG-" + user["id"][:12]
     version = request.headers.get("X-RP1-Client-Version")
     payload = body.model_dump(
-        exclude={"wireless_records", "wireless_digest"} - body.model_fields_set
+        exclude={"wireless_records", "wireless_digest", "hand_digest"} - body.model_fields_set
     )
     with request.app.state.engine.begin() as conn:
         from app.services.archive_files import publish_generated

@@ -455,6 +455,18 @@ def read(conn, sn, cycle_id=None, after=None, *, summaries=True):
     states = core.project(events, cycle["cycle_id"], **context)
     ready = core.readiness(catalog, states)
     lines, overall = core.report_lines(catalog, states)
+    if model == "28轴":
+        from app.services import dexhand_proof, hand_policy
+
+        issues = dexhand_proof.stale_hands(hand_policy.current(conn, sn), states, events)
+        if issues:
+            for line in lines:
+                if line["row_key"] == "SYS-013":
+                    line.update(verdict="待复核", display="待复核")
+                    ready["hard_blockers"].append(
+                        dict(row_key="SYS-013", name=line["name"], reason="、".join(issues))
+                    )
+            overall = "部分功能待测试"
     children = core.effective_for_report(states)
     issue = core.board_issue(states)
     return {
@@ -798,6 +810,9 @@ def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=Non
     # inside ledger_archive.create, before any archive or queue entry is created.
     if not unified:
         motor_receipts.check_retests(events, states)
+    from app.services import hand_policy
+
+    approved_hands = hand_policy.enforce(conn, sn, model, body, states, events, cycle_id)
     linked = None
     pins = None
     if unified:
@@ -880,6 +895,23 @@ def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=Non
                 motor_receipts.enforce(checks, partial)
     lines, overall = core.report_lines(catalog, states)
     deploy_revision.freeze(lines, states, events)
+    if model == "28轴":
+        from app.services import dexhand_proof
+        from app.services.report_details import rows_at_submission
+
+        _, selected = rows_at_submission(events, cycle_id, core.effective_for_report(states))
+        for line in lines:
+            if line["row_key"] == "SYS-013":
+                labels = []
+                for side, label in (("left", "左"), ("right", "右")):
+                    row = selected.get("SYS-013/" + side, {})
+                    match = dexhand_proof.PATTERN.search(row.get("actual_result", ""))
+                    if match:
+                        labels.append(f"{label} V{match[2]}.{match[3]} · {row['verdict']}")
+                if labels:
+                    line["hand_versions"] = " / ".join(labels)
+                if approved_hands.get("digest"):
+                    line["hand_policy_digest"] = approved_hands["digest"]
     from app.services.illustrated_inputs import freeze
 
     freeze(
@@ -1151,6 +1183,7 @@ def report_card(context):
         "revision": f"r{context['revision']}"
         + ("（更新版，替代此前版本）" if context["revision"] > 1 else ""),
         "counts": "，".join(f"{label} {n} 项" for label, n in tally.items() if n),
+        "hands": next((x["hand_versions"] for x in rows if x.get("hand_versions")), None),
         "wireless": "，".join(f"{k} {v['status']}" for k, v in radio.items()) or None,
         "pending_items": "、".join(
             f"{x['row_key']} {x['name']}（{x['display']}）"
