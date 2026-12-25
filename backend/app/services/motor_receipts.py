@@ -808,6 +808,81 @@ def view(facts):
     return m
 
 
+def _motion_review(head, pending, by_id, states):
+    """Distinguish an operator review of a recording from an independent retest."""
+    from app.services.ledger_core import actual_time
+
+    key = head["row_key"]
+    if key not in ("SYS-009", "SYS-010", "SYS-010/walking", "SYS-010/running", "SYS-011"):
+        return False
+    if (
+        pending["verdict"] != "待复核"
+        or head["parents"] != [pending["event_id"]]
+        or head["evidence"] != pending["evidence"]
+    ):
+        return False
+    when = actual_time(head)
+    if not when or actual_time(pending) != when:
+        return False
+    before, after = (e["summary"]["entry"] for e in (pending, head))
+    left, right = before["row"], after["row"]
+    if (
+        not left.get("actual_result")
+        or not right.get("actual_result")
+        or right.get("source_kind") != "ros2"
+        or not right.get("robot_id")
+        or instant(after["observed_at"]) <= instant(before["observed_at"])
+    ):
+        return False
+    for e, entry in ((pending, before), (head, after)):
+        if (
+            not e["legacy_record_id"]
+            or entry.get("record_id") != e["legacy_record_id"]
+            or record_id(entry["observed_at"], entry["row"]) != e["legacy_record_id"]
+        ):
+            return False
+    # An audited, direct edit retains the measurement, including any fixed legacy truncation.
+    if head["origin"] == pending["origin"] and all(
+        left.get(k) == right.get(k)
+        for k in left.keys() | right.keys()
+        if k not in {"notes", "verdict", "tested_at"}
+    ):
+        return True
+    # The combined row can come from another PC. Its scope is provable independently
+    # from the effective measured walking event and explicit no-running decision.
+    note = "跑步不适用（当前无跑步策略）。"
+    if key != "SYS-010" or right.get("notes") != note:
+        return False
+    walk, run = (
+        by_id.get(states.get(k, {}).get("head")) for k in ("SYS-010/walking", "SYS-010/running")
+    )
+    if (
+        not walk
+        or not run
+        or walk["kind"] != "measurement"
+        or walk["verdict"] != "通过"
+        or actual_time(walk) != when
+        or run["kind"] != "manual"
+        or run["verdict"] != "不适用"
+    ):
+        return False
+    w, r = ((e.get("summary") or {}).get("entry") or {} for e in (walk, run))
+    if not w.get("row") or not r.get("row"):
+        return False
+    return (
+        w["row"].get("source_kind") == "ros2"
+        and r["row"].get("source_kind") == "human"
+        and note in r["row"].get("notes", "").splitlines()
+        and instant(w["row"]["ended_at"]) == when
+        and max(instant(w["observed_at"]), instant(r["observed_at"]))
+        == instant(after["observed_at"])
+        and all(
+            left.get(k) == right.get(k) == w["row"].get(k) == r["row"].get(k)
+            for k in ("robot_id", "sample_id", "model_dof")
+        )
+    )
+
+
 def check_retests(events, states, *, motor_checks=None):
     """Do not replace a newer non-pass using an older measurement with a later HLC.
     Explicit manual conflict decisions, voids and controlled board batches keep their rules.
@@ -852,6 +927,8 @@ def check_retests(events, states, *, motor_checks=None):
                 continue
             try:
                 previous, current = observed(other), observed(head)
+                if previous and previous == current and _motion_review(head, other, by_id, states):
+                    continue
                 proof = (motor_checks or {}).get(k, {})
                 if (
                     k in ("SYS-003", "SYS-004")
