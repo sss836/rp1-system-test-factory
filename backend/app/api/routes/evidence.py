@@ -57,6 +57,15 @@ def create(uid: UUID, p: Bundle, request: Request, user: Operator, key: Key):
         def add():
             a = results.archive(conn, uid, for_update=True)
             results.can_attach(a, user)
+            if one(
+                conn,
+                """SELECT 1 FROM mfg_ledger_submissions
+                      WHERE archive_id=:uid AND backup_fingerprint IS NOT NULL""",
+                uid=uid,
+            ):
+                raise AppError(
+                    "ledger_evidence_frozen", "该版本原件已冻结，请同步台账并提交新版本", 409
+                )
             e = one(
                 conn,
                 "SELECT * FROM mfg_evidence WHERE archive_id=:uid AND bundle_sha256=:sha",

@@ -6,13 +6,20 @@ from app.api.routes.access import Key, Operator, Reader, bounded_body
 from app.config import settings
 from app.core.audit import audit
 from app.core.errors import AppError, ok
+from app.core.record_limits import BASE_CSV_BYTES
 from app.schemas.factory import FactoryRobotHeartbeat, FactoryRobotUpload
 from app.services import results, software
 from app.services.archive_files import publish
-from app.services.business_db import digest, enqueue, idempotent, json_value, many, one, query
-from app.services.presence_window import MAX_INTERVAL, MIN_INTERVAL, ONLINE_SQL, timeout_for
+from app.services.business_db import digest, idempotent, json_value, many, one, query
+from app.services.presence_window import (
+    MAX_INTERVAL,
+    MIN_INTERVAL,
+    ONLINE_SQL,
+    timeout_for,
+)
 from app.services.result_csv import MAX_CSV_BYTES
 from app.services.trace import MAX_TRACE_BYTES, validate_trace
+from app.services.upload_origin import UploadOrigin
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 from starlette.concurrency import run_in_threadpool
@@ -39,10 +46,7 @@ def session_workstation(request, claimed):
 
 
 def bind_installation(conn, source, installation, user):
-    """Bind the workstation number to the first installation reporting it.
-
-    Returns False and queues an alert when another installation already holds the number.
-    """
+    """Bind the workstation number to the first installation reporting it."""
     results.station(conn, source, user["id"])
     row = one(
         conn,
@@ -57,21 +61,16 @@ def bind_installation(conn, source, installation, user):
             source=source,
         )
         return True
-    if row["installation_id"] == installation:
-        return True
-    enqueue(
-        conn,
-        "alert.workstation_taken",
-        f"workstation-taken:{source}:{installation}",
-        {"target": source, "reason": "另一台上位机使用了已绑定的工位编号 " + source},
-    )
-    return False
+    return row["installation_id"] == installation
 
 
 @router.post(ARCHIVES + "/partial", status_code=201)
 @router.post(ARCHIVES, status_code=201)
 async def upload(
-    request: Request, p: Annotated[FactoryRobotUpload, Query()], user: Operator, key: Key
+    request: Request,
+    p: Annotated[FactoryRobotUpload, Query()],
+    user: Operator,
+    key: Key,
 ):
     if request.headers.get("content-type", "").partition(";")[0].lower() not in {
         "text/csv",
@@ -79,9 +78,21 @@ async def upload(
     }:
         raise AppError("invalid_content_type", "需要 CSV 原件", 415)
     production_source(p.source_kind)
-    session_workstation(request, p.source_id)
+    origin = UploadOrigin(request, p.source_id)
+    # Keep the client source on the receipt so existing desktops can verify it.
+    # Use the authenticated login or installation only when the PC did not send a number.
+    if not p.source_id:
+        source = origin.session or origin.installation
+        if not source:
+            raise AppError(
+                "computer_source_required",
+                "缺少上传电脑来源，请提供登录来源或安装标识",
+                422,
+            )
+        p = p.model_copy(update={"source_id": source})
     partial = request.url.path.endswith("/partial")
-    raw = await bounded_body(request, MAX_CSV_BYTES)
+    # A small declaration must not enable the larger motor transport budget.
+    raw = await bounded_body(request, min(MAX_CSV_BYTES, max(BASE_CSV_BYTES, p.size_bytes)))
     version = request.headers.get("X-RP1-Client-Version")
 
     def save():
@@ -91,14 +102,21 @@ async def upload(
             def receive():
                 if len(raw) != p.size_bytes or digest(raw) != p.sha256:
                     raise AppError("factory_result_checksum_mismatch", "原件长度或哈希不符", 422)
-                return results.accept_result(conn, p, raw, user["id"], version, partial=partial)
+                return results.accept_result(
+                    conn, p, raw, user["id"], version, partial=partial, origin=origin
+                )
 
             return ok(
                 idempotent(
                     conn,
                     user["id"],
                     key,
-                    ["partial" if partial else "upload", p.model_dump(), digest(raw), version],
+                    [
+                        "partial" if partial else "upload",
+                        p.model_dump(),
+                        digest(raw),
+                        version,
+                    ],
                     receive,
                 )
             )
@@ -120,7 +138,7 @@ async def trace(uid: UUID, request: Request, user: Operator, key: Key):
                 if a["trace_sha256"] and a["trace_sha256"] != sha:
                     raise AppError("trace_conflict", "已有不同的追溯清单", 409)
                 if not a["trace_sha256"]:
-                    validate_trace(raw, results.original(conn, a))
+                    validate_trace(raw, results.original(conn, a), a)
                     path = a["storage_path"] + ".trace.json"
                     publish(path, raw)
                     query(
@@ -179,6 +197,7 @@ def archives(
             + " ORDER BY submitted_at DESC,id DESC LIMIT :limit",
             **params,
         )
+        results.link_reports(conn, items[:limit])
     return ok(
         {
             "items": items[:limit],
@@ -188,9 +207,22 @@ def archives(
 
 
 @router.get(ARCHIVES + "/{uid}")
-def detail(uid: UUID, request: Request, user: Reader):
+def detail(uid: UUID, request: Request, user: Reader, cells_only: bool = False):
     with request.app.state.engine.connect() as conn:
-        return ok(results.detail(conn, uid))
+        data = results.detail(conn, uid)
+    if cells_only:
+        # Keep raw 17 cells and row identity. Do not serialise multi-MiB strings twice.
+        for group in ("rows", "effective_rows"):
+            if group in data:
+                data[group] = [
+                    {
+                        k: v
+                        for k, v in row.items()
+                        if k not in ("actual_result", "criterion", "notes")
+                    }
+                    for row in data[group]
+                ]
+    return ok(data)
 
 
 @router.get(ARCHIVES + "/{uid}/file")
@@ -212,11 +244,35 @@ def latest_report(uid: UUID, request: Request, user: Reader):
 
     with request.app.state.engine.begin() as conn:
         snapshot = results.latest_snapshot(conn, uid)
+        from app.services import robot_ledger
+
+        results.link_reports(conn, [snapshot])
+        if snapshot.get("report_id"):
+            data, name = robot_ledger.report_file(
+                conn, snapshot["serial_number"], snapshot["report_id"], user
+            )
+            return Response(
+                data,
+                media_type="application/pdf",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{name}"',
+                    "Cache-Control": "private, no-store",
+                },
+            )
         rows = results.effective_rows(conn, snapshot["id"])
         motions, history = report_evidence(conn, snapshot, rows)
+        uploader = results.report_uploader(conn, snapshot)
         audit(conn, "archive.report_download", str(snapshot["id"]), actor=user["id"])
     return Response(
-        render_report(snapshot, rows, motions, history),
+        render_report(
+            snapshot,
+            rows,
+            motions,
+            history,
+            uploader=uploader,
+            include_approval=settings().native_approvals,
+            running_test_enabled=settings().running_test_enabled,
+        ),
         media_type="application/pdf",
         headers={
             "Content-Disposition": f'attachment; filename="RP1-{snapshot["id"]}.pdf"',
@@ -289,7 +345,7 @@ def presence(conn, source, installation, name, payload, user, version, kind):
 @router.put("/whole-machine/presence/{installation_id}")
 def native_presence(installation_id: UUID, p: NativePresence, request: Request, user: Operator):
     source = session_workstation(request, p.source_id) or p.station_name
-    # Commit the binding (or the alert) before answering, so a 409 still leaves the alert.
+    # Commit any new installation binding before recording the presence.
     with request.app.state.engine.begin() as conn:
         bound = bind_installation(conn, source, str(installation_id), user)
     if not bound:

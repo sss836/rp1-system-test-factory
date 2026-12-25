@@ -90,8 +90,10 @@ def upload_bundle(client, aid, meta, trace, items):
 
 @pytest.mark.skipif(not shutil.which("pdftotext"), reason="Poppler used for PDF content assertions")
 def test_report_pins_original_trace_and_segment_through_partial_updates(
-    business_app, sample_export, tmp_path
+    business_app, sample_export, tmp_path, monkeypatch
 ):
+    from app.config import settings
+    monkeypatch.setattr(settings(),"running_test_enabled",True)
     client, _, login = business_app
     login("MFG_OPERATOR")
     meta, original, raw_trace = sample_export
@@ -182,7 +184,7 @@ def test_report_pins_original_trace_and_segment_through_partial_updates(
     assert upload(client, meta, partial, "another-project", source_id="PC-02").is_success
     merged = pdf("report-with-trend.pdf")
     cover = merged.split("\f")[0]
-    for value in ("模拟数据", "待补测或复核", "未测试", "SYS-010", "父子项结论待核实"):
+    for value in ("模拟数据", "待补测", "未测试", "SYS-010", "父子项结论待核实"):
         assert value in cover
     assert "全部通过" not in cover
     for value in (

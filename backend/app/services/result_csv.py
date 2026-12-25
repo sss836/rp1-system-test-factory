@@ -9,6 +9,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.core.errors import AppError
+from app.core.record_limits import (
+    BASE_CSV_BYTES,
+    MAX_CSV_BYTES,
+    MAX_MOTOR_FIELD_CHARS,
+    MOTOR_COLUMNS,
+    motor_cells,
+)
 
 CATALOG = json.loads((Path(__file__).parents[1] / "data/factory-report-rules.json").read_text())
 FIELDS = tuple(col["title"] for col in CATALOG["columns"])
@@ -16,7 +23,6 @@ SYS_NAMES = {r["case_code"]: r["test_name"] for r in CATALOG["rows"] if r["level
 SUBITEMS = {(r["case_code"], r["source_id"]) for r in CATALOG["rows"] if r["level"] == "子项"}
 
 
-MAX_CSV_BYTES = 4 * 1024**2
 MAX_ROWS = 1000
 MAX_FIELD_CHARS = 65536
 VERDICTS = {"未测试", "通过", "不通过", "待复核", "中断", "不适用"}
@@ -47,7 +53,7 @@ def _time(value, line):
 def parse_result_csv(body: bytes, source_id: str, source_kind: str) -> dict:
     """Preserve all cells as strings, including leading zeroes and missing times."""
     if not body or len(body) > MAX_CSV_BYTES:
-        raise AppError("factory_result_too_large", "工厂结果CSV大小必须介于1字节与4MiB。", 413)
+        raise AppError("factory_result_too_large", "工厂结果CSV大小必须介于1字节与64MiB。", 413)
     try:
         decoded = body.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -57,7 +63,7 @@ def parse_result_csv(body: bytes, source_id: str, source_kind: str) -> dict:
     # The original exporter keeps simulated provenance even after editing notes.
     if source_kind == "real" and SIMULATED.search(decoded):
         invalid("CSV含模拟来源标识，不能按实机来源提交。", "simulated_source_mismatch")
-    csv.field_size_limit(max(csv.field_size_limit(), MAX_FIELD_CHARS))
+    ordinary_bytes = len(body)
     reader = csv.reader(io.StringIO(decoded, newline=""), strict=True)
     try:
         if next(reader, None) != list(FIELDS):
@@ -69,8 +75,14 @@ def parse_result_csv(body: bytes, source_id: str, source_kind: str) -> dict:
                 invalid("工厂结果CSV最多1000行记录。")
             if len(values) != len(FIELDS):
                 invalid(f"CSV第{line}行不是17列。")
-            if any(len(v) > MAX_FIELD_CHARS for v in values):
+            long_columns = MOTOR_COLUMNS if motor_cells(values) else ()
+            if any(
+                len(v) > (MAX_MOTOR_FIELD_CHARS if i in long_columns else MAX_FIELD_CHARS)
+                for i, v in enumerate(values)
+            ):
                 invalid(f"CSV第{line}行字段过长。")
+            for i in long_columns:
+                ordinary_bytes -= len(values[i].encode("utf-8")) + values[i].count('"')
             (
                 record_id,
                 station,
@@ -100,8 +112,9 @@ def parse_result_csv(body: bytes, source_id: str, source_kind: str) -> dict:
             if record_id in identities:
                 invalid("同一文件出现重复记录编号；父子项与复测须使用各自记录编号。")
             identities.add(record_id)
-            if station != source_id:
-                invalid(f"CSV第{line}行上位机编号与登录来源不一致。")
+            # A historical CSV may span several PCs. Preserve the exact second column.
+            if len(station) > 100 or any(ord(c) < 32 for c in station):
+                invalid(f"CSV第{line}行上位机编号格式无效。")
             if not sn or len(sn) > 200 or sn != sn.strip() or any(ord(c) < 32 for c in sn):
                 invalid(f"CSV第{line}行样品SN无效。")
             if model not in {"24轴", "28轴"}:
@@ -139,9 +152,12 @@ def parse_result_csv(body: bytes, source_id: str, source_kind: str) -> dict:
             rows.append({"record_id": record_id, "values": values})
     except csv.Error:
         invalid("CSV语法错误或字段超出长度预算。")
+    if ordinary_bytes > BASE_CSV_BYTES:
+        raise AppError("factory_result_too_large", "非电机明细超过4 MiB，请拆分文件。", 413)
     if not rows:
         invalid("CSV没有记录行。")
     return {
+        "stations": sorted({r["values"][1] for r in rows}),
         "columns": list(FIELDS),
         "rows": rows,
         "serial_number": next(iter(samples)),

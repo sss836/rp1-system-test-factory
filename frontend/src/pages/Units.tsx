@@ -317,7 +317,15 @@ export function UnitDetail() {
                   ),
                 },
                 {
-                  title: "提交人",
+                  title: "整机报告",
+                  cell: (r) => r.report_id ? <>
+                    <Link to={"/archives/" + r.id}>r{r.report_revision} · {r.overall}</Link>
+                    <div>实际测试人 {r.tester_name}</div>
+                    <div>报告提交人 {r.report_uploader}</div>
+                  </> : "—",
+                },
+                {
+                  title: "提交账号",
                   cell: (r) => (
                     <span title={r.submitted_by}>
                       {r.submitter_name || r.submitted_by || "未知"}

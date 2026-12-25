@@ -42,17 +42,17 @@ def station(app, source):
         return one(conn, "SELECT * FROM mfg_stations WHERE source_id=:s", s=source)
 
 
-def test_impersonating_another_workstation_is_rejected(business_app, sample_export):
+def test_presence_binding_is_strict_but_history_upload_records_differences(business_app, sample_export):
     client, app, login = business_app
     login("MFG_OPERATOR")
     bind_session(app, client, "PC-01")
     response = presence(client, str(uuid4()), source_id="PC-02")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "workstation_mismatch"
-    rejected = upload(client, sample_export, "PC-02")
-    assert rejected.status_code == 409
-    assert rejected.json()["error"]["code"] == "workstation_mismatch"
-    assert station(app, "PC-02") is None
+    receipt = upload(client, sample_export, "PC-02")
+    assert receipt.status_code == 201
+    assert "工位编号不一致" in receipt.json()["data"]["notice"]
+    assert station(app, "PC-02")["installation_id"] is None
 
 
 def test_second_installation_with_the_same_number_is_rejected(business_app):
@@ -71,8 +71,8 @@ def test_second_installation_with_the_same_number_is_rejected(business_app):
             conn,
             "SELECT count(*) AS n, min(payload->>'target') AS target FROM mfg_outbox WHERE kind='alert.workstation_taken'",
         )
-    # One alert per offending installation; repeats are deduplicated.
-    assert alerts == {"n": 1, "target": "PC-01"}
+    # A local workstation warning must not post to the production group.
+    assert alerts == {"n": 0, "target": None}
     # Unbinding (administrator SQL from the batch report) lets the new installation take over.
     with app.state.engine.begin() as conn:
         query(conn, "UPDATE mfg_stations SET installation_id=NULL WHERE source_id='PC-01'")

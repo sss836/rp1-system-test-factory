@@ -35,6 +35,8 @@ export default function App({
   onLogout?: () => void;
 }) {
   const admin = !!user?.mfg_roles.includes("MFG_ADMIN");
+  const canRetry = admin || !!user?.mfg_roles.includes("MFG_QA");
+  const canTrace = admin || !!user?.mfg_roles.includes("MFG_OPERATOR");
   const pages = entries.filter(
     ([path]) => !(path.startsWith("/admin/") || path === "/software") || admin,
   );
@@ -84,8 +86,8 @@ export default function App({
             }
           />
           <Route path="/units/:sn" element={<UnitDetail />} />
-          <Route path="/archives/:id" element={<ArchiveDetail />} />
-          <Route path="/archives/:id/evidence" element={<Evidence />} />
+          <Route path="/archives/:id" element={<ArchiveDetail canTrace={canTrace} canRetry={canRetry} />} />
+          <Route path="/archives/:id/evidence" element={<Evidence canTrace={canTrace} />} />
           <Route
             path="/work-orders"
             element={

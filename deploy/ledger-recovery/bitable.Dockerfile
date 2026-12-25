@@ -1,3 +1,6 @@
-# Keep the site's publish-only Feishu worker and its Alembic guard intact.
-FROM rp1-site-ledger:bitable-wifi-20261217.1
-COPY backend/alembic/versions/0015_ledger_backups.py /srv/backend/alembic/versions/
+# Preserve the site's publish-only entrypoint, credentials and approval channel.
+ARG RP1_SITE_BASE=rp1-site-ledger:bitable-unified-20261223.4
+FROM ${RP1_SITE_BASE}
+# The same verification and rendering imports are needed by the QA attachment reader.
+COPY backend/app/ /srv/backend/app/
+COPY backend/alembic/versions/ /srv/backend/alembic/versions/

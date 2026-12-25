@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from app.config import settings
 from app.core.logging import secrets
 from app.services.business_db import enqueue, need, one, query
+from app.services.feishu import ledger_pdf
 from app.services.feishu.client import FeishuError
 
 TEMPLATES = json.loads((Path(__file__).with_name("cards") / "templates.json").read_text())
@@ -111,7 +112,9 @@ def page_url(page, ident=None):
     elif page == "ledger_report":
         # Browsers at the site carry no MFG header, so 8443 serves the PDF via its own proxy.
         sn, report = ident
-        prefix = "/api/v1/factory/outgoing/ledger/" if platform else "/api/v1/factory/robot-ledgers/"
+        prefix = (
+            "/api/v1/factory/outgoing/ledger/" if platform else "/api/v1/factory/robot-ledgers/"
+        )
         path = prefix + quote(str(sn), safe="") + "/reports/" + quote(str(report), safe="") + ".pdf"
     elif page == "stations":
         path = PLATFORM_OVERVIEW if platform else "/stations"
@@ -144,6 +147,7 @@ def prepare(conn, event, kind, p):
     template = TEMPLATES["alert" if kind.startswith("alert.") else kind]
     # One delivery per distinct chat_id: QA, LINE and ALERT may all name the same group.
     recipients = {(os.getenv("MFG_CHAT_" + group) or "").strip() for group in template["groups"]}
+    as_file = ledger_pdf.file_delivery(kind, p, recipients)
     for chat in sorted(recipients):
         if not chat:
             logging.getLogger("mfg.messages").warning("card.group_unconfigured")
@@ -157,8 +161,12 @@ def prepare(conn, event, kind, p):
             event=event["id"],
             chat=chat,
         )
-        card = render_card(kind, p | {"detail_url": link_for(kind, p)})
-        enqueue(conn, "message.deliver", "message:" + str(uid), {"delivery_id": uid, "card": card})
+        payload = {"delivery_id": uid}
+        if as_file:
+            payload["ledger_pdf"] = p["report_id"]
+        else:
+            payload["card"] = render_card(kind, p | {"detail_url": link_for(kind, p)})
+        enqueue(conn, "message.deliver", "message:" + str(uid), payload)
 
 
 def send(conn, service, event):
@@ -175,6 +183,15 @@ def send(conn, service, event):
     if delivery["expired"]:
         # Feishu's UUID deduplication window is one hour. Preserve uncertainty across prolonged outages.
         error = "message_window_expired"
+    elif "ledger_pdf" in event["payload"]:
+        mid = ledger_pdf.deliver(conn, service.api, delivery, event["payload"]["ledger_pdf"])
+        query(
+            conn,
+            "UPDATE mfg_message_deliveries SET sent_at=clock_timestamp(),message_id=:message WHERE id=:id",
+            message=mid,
+            id=uid,
+        )
+        return
     else:
         try:
             data = service.api.request(

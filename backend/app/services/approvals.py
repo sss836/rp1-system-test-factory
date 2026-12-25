@@ -205,6 +205,12 @@ def queue_review(conn, service, event):
         if str(current["archive_id"]) == str(uid):
             return
         supersede(conn, service, current["archive_id"])
+    stage_review(conn, a)
+
+
+def stage_review(conn, a):
+    """Durably reserve the review; only the worker can contact the approval provider."""
+    uid = a["id"]
     tid = uuid5(NAMESPACE_URL, "mfg-review:" + str(uid))
     query(
         conn,

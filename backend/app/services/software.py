@@ -301,10 +301,11 @@ def publish(conn, file, manifest, signature, user):
             actor=user,
             detail={"product": manifest.product, "version": manifest.version},
         )
-        enqueue(
-            conn,
-            "alert.software_published",
-            "software:" + manifest.release_id,
-            {"target": manifest.product, "reason": manifest.version},
-        )
+        if settings().software_publish_alerts_enabled:
+            enqueue(
+                conn,
+                "alert.software_published",
+                "software:" + manifest.release_id,
+                {"target": manifest.product, "reason": manifest.version},
+            )
         return row

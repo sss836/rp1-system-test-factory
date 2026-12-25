@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "../api/client";
+import { jsonWrite } from "../api/production";
 import { Link, useParams } from "react-router-dom";
 import {
   Grid,
@@ -34,7 +36,46 @@ const columns = [
   "备注",
 ];
 const apiBase = "factory/robot-result-archives/";
-export function ArchiveDetail() {
+const reportLabels: Record<string,string> = {PENDING:"生成中", RENDERED:"已生成", FAILED:"生成失败"};
+const messageLabels: Record<string,string> = {WAITING_REPORT:"等待报告",REPORT_FAILED:"报告失败，未发送",
+  QUEUED:"排队中", SENDING:"发送中",SENT:"已送达", FAILED:"发送失败",UNCONFIGURED:"未配置群"};
+const releaseLabels: Record<string,string> = {NOT_RELEASED:"未放行",RELEASE_PENDING:"放行待审",
+  RELEASED:"已放行",NEEDS_RERELEASE:"需重新放行"};
+
+function FrozenReport({row,canTrace}:{row: Archive; canTrace: boolean}) {
+  if (!row.report_id) return null;
+  const url = "/api/v1/factory/robot-ledgers/" + encodeURIComponent(row.serial_number)
+    + "/reports/" + encodeURIComponent(row.report_id);
+  return <Region name={"整机报告 · " + row.cycle_id + " · r" + row.report_revision}>
+    <p>实际测试人 {row.tester_name} · 报告提交人 {row.report_uploader} · 提交账号 {row.submitter_name || row.submitted_by}</p>
+    <p>测试结论 {row.overall} · PDF {reportLabels[row.report_state ?? ""] ?? "未知"} · 飞书 {messageLabels[row.notification?.state ?? ""] ?? "未知"}
+      {" · "}{releaseLabels[row.release_state ?? ""] ?? "放行状态未知"}</p>
+    {Object.entries(row.wireless_links ?? {}).map(([code, link]) =>
+      <p key={code} title={link.measurement_id}>{code} · {link.verdict ?? link.reason} {link.saved}</p>)}
+    {row.evidence_state === "READY" && <p>已冻结 {row.snapshot_count} 份原件快照</p>}
+    {row.report_state === "RENDERED" && <div className="actions">
+      <a download href={url + ".pdf"}>下载本次整机报告 PDF</a>
+      {canTrace && <a download href={url + "/trace.zip"}>下载本次追溯包</a>}
+    </div>}
+  </Region>;
+}
+
+function RetryPdf({row}:{row:Archive}) {
+  const cache = useQueryClient();
+  const [reason, setReason] = useState("");
+  const retry = useMutation({
+    mutationFn: () => api("/api/v1/factory/robot-ledgers/reports/" + encodeURIComponent(row.report_id!) + "/retry-render",
+      jsonWrite("POST", {reason: reason.trim()})),
+    onSuccess: () => cache.invalidateQueries({queryKey: [apiBase + encodeURIComponent(row.id)]}),
+  });
+  return <form className="actions" onSubmit={e => { e.preventDefault(); retry.mutate(); }}>
+    <label>重试原因 <input required minLength={2} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} /></label>
+    <button disabled={retry.isPending || reason.trim().length<2}>用本次冻结记录重新生成 PDF</button>
+    {retry.error && <span role="alert">{retry.error.message}</span>}
+  </form>;
+}
+
+export function ArchiveDetail({canTrace=false,canRetry=false}={}) {
   const { id = "" } = useParams(),
     q = useData<Archive>(apiBase + encodeURIComponent(id));
   const [level, setLevel] = useState(""),
@@ -56,6 +97,9 @@ export function ArchiveDetail() {
             <StatusTag value={r.status} /> <When value={r.submitted_at} /> ·{" "}
             {r.trace_sha256 ? "已关联追溯清单" : "尚未关联追溯清单"}
           </p>
+          <FrozenReport row={r} canTrace={canTrace} />
+          {canRetry && r.report_id && r.report_state === "FAILED" && <RetryPdf row={r} />}
+          {r.report_state === "PENDING" && <button disabled={q.isFetching} onClick={()=>void q.refetch()}>刷新报告状态</button>}
           {r.review && (
             <Region name="审核记录">
               <p>
@@ -74,9 +118,9 @@ export function ArchiveDetail() {
             >
               下载原始 CSV
             </a>
-            <a download href={"/api/v1/" + apiBase + encodeURIComponent(id) + "/latest-report.pdf"}>
+            {!r.report_id && <a download href={"/api/v1/" + apiBase + encodeURIComponent(id) + "/latest-report.pdf"}>
               下载该样品最新整机报告 PDF
-            </a>
+            </a>}
             <Link to={"/archives/" + id + "/evidence"}>查看证据</Link>
           </div>
           <div className="filters">
@@ -254,7 +298,7 @@ function Manifest({ eid }: { eid: string }) {
     </State>
   );
 }
-export function Evidence() {
+export function Evidence({canTrace=false}={}) {
   const { id = "" } = useParams(),
     q = useData<Archive>(apiBase + encodeURIComponent(id));
   return (
@@ -265,6 +309,7 @@ export function Evidence() {
         {(r) => (
           <>
             <Source kind={r.source_kind} />
+            <FrozenReport row={r} canTrace={canTrace} />
             {r.evidence.length ? (
               r.evidence.map((e) => (
                 <Region key={e.id} name={"证据包 · " + e.id.slice(0, 8)}>
@@ -279,7 +324,7 @@ export function Evidence() {
                 </Region>
               ))
             ) : (
-              <p>暂无证据包</p>
+              !r.report_id && <p>暂无证据包</p>
             )}
           </>
         )}

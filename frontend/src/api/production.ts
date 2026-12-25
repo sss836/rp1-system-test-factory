@@ -8,6 +8,19 @@ export type Project = {
   status?: string;
 };
 export type Submission = {
+  cycle_id?: string;
+  report_revision?: number;
+  wireless_links?: Record<string, {verdict?: string; reason?: string; saved?: string; measurement_id?: string}>;
+  report_id?: string;
+  report_state?: string;
+  report_sha256?: string;
+  tester_name?: string;
+  report_uploader?: string;
+  evidence_state?: string;
+  snapshot_count?: number;
+  notification?: {state: string};
+  release_state?: string;
+  overall?: string;
   submission_mode?: "full" | "partial";
   model?: string;
   robot_id?: string;

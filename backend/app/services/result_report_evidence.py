@@ -243,4 +243,8 @@ def report_evidence(conn, snapshot, rows):
         """,
         id=snapshot["id"],
     )
-    return motions, {r["row_key"]: r for r in prior}
+    from app.services.special_results import project
+
+    history = {r["row_key"]: r for r in prior}
+    history["specials"] = project(conn, snapshot, rows)
+    return motions, history

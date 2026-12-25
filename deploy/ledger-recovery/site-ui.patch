@@ -1,0 +1,360 @@
+--- a/frontend/src/outgoing/LedgerProgress.test.tsx
++++ b/frontend/src/outgoing/LedgerProgress.test.tsx
+@@ -1,27 +1,31 @@
+ // @vitest-environment jsdom
+-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
++import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { afterEach, beforeEach, expect, it, vi } from "vitest";
+ import OutgoingTests from "./OutgoingTests";
+
+-vi.mock("../auth", () => ({ useAuth: () => ({ session: {user: {id:"viewer",role:"FACTORY_VIEWER"}} }) }));
++let role="FACTORY_VIEWER";
++vi.mock("../auth", () => ({ useAuth: () => ({ session: {user: {id:"viewer",role}} }) }));
+ const sn = "RP1SN01";
+ const report = "5d0f2a7e-3c1b-4e8a-9f60-7b2d4c1e8a35";
+ const progress = {items:[
+-  {cycle_id:sn+"#1", sn, n:1, model:"28轴", passed:10, not_applicable:1, pending:2, conflicts:0, warnings:1, event_count:15,
++  {cycle_id:sn+"#1", sn, n:1, model:"28轴", passed:10, applicable:12, not_applicable:1, pending:2, conflicts:0, warnings:1, event_count:15,
+    last_station:"PC-02", last_event_at:"2026-12-10T08:00:00Z", revision:1, overall:"部分功能待测试", report_id:report,
+-   report_state:"RENDERED", submission_state:"SUBMITTED", notification:{state:"SENT"}},
++   archive_status:"PENDING", tester_name:"张三",report_uploader:"李四",release_state:"NOT_RELEASED",evidence_state:"READY",report_state:"RENDERED", submission_state:"SUBMITTED", notification:{state:"SENT"}},
+   {cycle_id:"RP1SN02#1", sn:"RP1SN02", n:1, model:null, passed:3, not_applicable:0, pending:9, conflicts:1, warnings:0, event_count:4,
+    last_station:"PC-01", last_event_at:"2026-12-10T08:05:00Z", revision:null, report_id:null, report_state:null,
+    submission_state:"NOT_SUBMITTED", notification:null},
+ ]};
+-const ledger = {cycle:{n:1,state:"SUBMITTED"}, model:"28轴", event_count:15,
+-  rows:[{row_key:"SYS-007",name:"远程急停",display:"需复测",original:"不通过",status:"有效",warning:""},
++const ledger = {overall_if_submitted:"部分功能待测试",cycle:{n:1,state:"SUBMITTED"}, model:"28轴", event_count:15,
++  rows:[{row_key:"SYS-001",name:"基础自检",display:"待复核",original:"通过",status:"有效",warning:"必须复核",
++         children:Array.from({length:17},(_,i)=>({row_key:"SYS-001/"+i,verdict:i<9?"通过":i===9?"不通过":"待复核"}))},
++        {row_key:"SYS-007",name:"远程急停",display:"需复测",original:"不通过",status:"有效",warning:""},
+         {row_key:"SYS-011",name:"UFO特技",display:"通过（不适用）",original:"未测试",status:"未测试",warning:""}],
+   submissions:[{id:"s1",revision:1,overall:"部分功能待测试",executor_name:"执行者",station_id:"PC-02",
+-    submitted_at:"2026-12-10T08:10:00Z",report_id:report,report_state:"RENDERED"}]};
++    submitted_at:"2026-12-10T08:10:00Z",report_id:report,report_state:"RENDERED", notification:{state:"FAILED"}}]};
+ let cache: QueryClient;
+ beforeEach(() => {
++  role="FACTORY_VIEWER";
+   cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+   vi.stubGlobal("fetch",vi.fn((input:RequestInfo|URL) => {
+     const path = new URL(String(input), "https://localhost").pathname;
+@@ -30,6 +34,8 @@
+             rows:[{row_key:"SYS-010/walking",operator:"检测员甲",station:"A",actual_result:"已测距离 800 米"}],missing:["截图待补传"],files:[]}
+       : path.endsWith("/ledger-progress") ? progress
+       : path.endsWith("/ledger/"+sn) ? ledger
++      : path.endsWith("/archives/frozen") ? {serial_number:sn,report_id:report,report_state:"FAILED",report_revision:2,status:"PENDING",
++          evidence_state:"READY",snapshot_count:3,notification:{state:"REPORT_FAILED"},evidence:[],rows:[],submitted_at:"2026-12-10T08:10:00Z"}
+       : path.endsWith("/unit") ? {sn, model:"28轴", counts:{}, projects:[], archives:[], evidence:[]}
+       : {items:[]};
+     return Promise.resolve(new Response(JSON.stringify({data}), {headers:{"Content-Type":"application/json"}}));
+@@ -40,10 +46,13 @@
+ it("shows live progress of every unit with submission, report and Feishu state", async () => {
+   render(<QueryClientProvider client={cache}><OutgoingTests view="outgoing" id={null} navigate={vi.fn()}/></QueryClientProvider>);
+   const submitted = (await screen.findByText(sn)).closest("tr")!;
+-  expect(submitted.textContent).toContain("11 / 13 项完成");
++  expect(submitted.textContent).toContain("10 / 12 项通过");
++  expect(submitted.textContent).toContain("不适用 1 项");
+   expect(submitted.textContent).toContain("待测试 2 项");
+   expect(submitted.textContent).toContain("r1 · 部分功能待测试 · 已最终提交");
+   expect(submitted.textContent).toContain("飞书已发送");
++  expect(submitted.textContent).toContain("质检待审核 · 原件已冻结 · 未放行");
++  expect(submitted.textContent).toContain("实际测试人 张三 · 报告提交人 李四");
+   expect(within(submitted).getByRole("link",{name:"报告 PDF ↗"}).getAttribute("href"))
+     .toBe(`/api/v1/factory/outgoing/ledger/${sn}/reports/${report}.pdf`);
+   const open = screen.getByText("RP1SN02").closest("tr")!;
+@@ -59,6 +68,16 @@
+   render(<QueryClientProvider client={cache}><OutgoingTests view="outgoing-units" id={sn} navigate={vi.fn()}/></QueryClientProvider>);
+   const row = (await screen.findByText("远程急停")).closest("tr")!;
+   expect(within(row).getByText("需复测")).toBeTruthy();
++  expect(screen.getByText("自检子项通过 9 / 17")).toBeTruthy();
++  expect(screen.getByText(/当前报告预览 部分功能待测试/)).toBeTruthy();
++  const basic=screen.getByText("基础自检").closest("tr")!;
++  expect(basic.cells[2].textContent).toBe("待复核");
++  expect(basic.cells[3].textContent).toBe("通过");
++  expect(screen.getByText("提交时结论")).toBeTruthy();
++  expect(screen.getByRole("link",{name:"下载追溯包"}).getAttribute("href")).toBe("/api/v1/factory/robot-ledgers/"+sn+"/reports/"+report+"/trace.zip");
++  const headings=screen.getAllByRole("heading").map(h=>h.textContent);
++  expect(headings.indexOf("实时测试台账")).toBeLessThan(headings.indexOf("已归档的逐项结果"));
++  expect(screen.getByText("报告已生成 · 飞书发送失败")).toBeTruthy();
+   expect(within(row).getByText("不通过")).toBeTruthy();
+   expect(screen.getByText("通过（不适用）")).toBeTruthy();
+   expect(screen.getByRole("link",{name:"报告 PDF ↗"})).toBeTruthy();
+@@ -74,3 +93,46 @@
+   expect(screen.getByText("已测距离 800 米")).toBeTruthy();
+   expect(navigate).not.toHaveBeenCalled();
+ });
++
++it("keeps frozen originals visible after PDF generation fails",async()=>{
++  render(<QueryClientProvider client={cache}><OutgoingTests view="outgoing-results" id="frozen" navigate={vi.fn()}/></QueryClientProvider>);
++  expect(await screen.findByText("报告生成失败 · 飞书未发送")).toBeTruthy();
++  expect(screen.getByText(/已冻结 3 份原件快照/)).toBeTruthy();
++  expect(screen.queryByText(/飞书发送失败|上位机原件尚未就绪|该记录尚无证据文件/)).toBeNull();
++  expect(screen.queryByText(/最新汇总 PDF/)).toBeNull();
++});
++
++it.each(["FACTORY_VIEWER","FACTORY_REVIEWER"])("limits failed PDF retries to reviewers for %s",async(current)=>{
++  role=current;
++  const retryCalls:RequestInit[]=[];
++  const mock=vi.mocked(fetch);
++  const original=mock.getMockImplementation()!;
++  mock.mockImplementation((input,init)=>{
++    if(String(input).endsWith("/ledger/"+sn))return Promise.resolve(Response.json({data:{...ledger,
++      submissions:[{...ledger.submissions[0],report_state:"FAILED",notification:{state:"REPORT_FAILED"}}]}}));
++    if(String(input).endsWith("/reports/"+report+"/retry-render")){
++      retryCalls.push(init!);
++      return Promise.resolve(Response.json({error:{code:"retry",message:"连接中断"}},{status:503}));
++    }
++    return original(input,init);
++  });
++  render(<QueryClientProvider client={cache}><OutgoingTests view="outgoing-units" id={sn} navigate={vi.fn()}/></QueryClientProvider>);
++  await screen.findByText("报告生成失败 · 飞书未发送");
++  expect(screen.queryByRole("link",{name:"下载追溯包"})).toBeNull();
++  if(current==="FACTORY_VIEWER"){
++    expect(screen.queryByText("重试生成 PDF")).toBeNull();
++    return;
++  }
++  const btn=screen.getByRole("button",{name:"重试生成 PDF"}) as HTMLButtonElement;
++  expect(btn.disabled).toBe(true);
++  fireEvent.change(screen.getByLabelText("重新生成原因"),{target:{value:"已修复渲染服务"}});
++  fireEvent.click(btn);
++  await screen.findByRole("alert");
++  fireEvent.click(btn);
++  await waitFor(()=>expect(retryCalls.length).toBe(2));
++  const headers=retryCalls.map(c=>new Headers(c.headers));
++  expect(headers[0].get("Idempotency-Key")).toBeTruthy();
++  expect(headers[1].get("Idempotency-Key")).toBe(headers[0].get("Idempotency-Key"));
++  expect(headers[0].get("X-RP1-System")).toBe("MFG");
++  expect(JSON.parse(String(retryCalls[0].body))).toEqual({reason:"已修复渲染服务"});
++});
+--- a/frontend/src/outgoing/OutgoingTests.tsx
++++ b/frontend/src/outgoing/OutgoingTests.tsx
+@@ -21,7 +21,7 @@
+ type VerdictCounts = Partial<Record<(typeof verdicts)[number], number>>;
+ type Navigate = (view: View, id?: string) => void;
+ type Unit = {sn:string; model:string; robot_id?:string; order_no?:string; counts?:VerdictCounts; last_tested_at?:string; simulated?:boolean};
+-type Result = {id:string; serial_number?:string; source_id:string; source_kind:string; model:string; revision:number; submitted_at:string; submission_mode?:string; submitter_name?:string; filename?:string};
++type Result = FrozenLedger & {report_state?:string;report_revision?:number;report_id?:string;snapshot_count?:number;status?:string;id:string; serial_number?:string; source_id:string; source_kind:string; model:string; revision:number; submitted_at:string; submission_mode?:string; submitter_name?:string; filename?:string};
+ type Evidence = {id:string; state:string; archive_id?:string};
+ type UnitDetail = Unit & {inspections?:(Inspection & WifiRecord)[];projects:{case_code:string; test_name:string; verdict:string; archive_id?:string}[]; archives:Result[]; evidence:Evidence[]};
+ function longMotorCell(row: Row, i: number) {
+@@ -33,18 +33,20 @@
+ type RecordDetail = Result & SpecialArchive & {inspection?:Inspection & WifiRecord;filename:string; sha256:string; rows:Row[]; effective_rows?:Row[]; evidence:Evidence[]};
+ type Listing<T> = {items:T[];next_cursor:string|null};
+ type Overview = {throughput:number; station_submissions?: {submissions:number}[]; fpy?: {completed:number}; online_stations:number; includes_simulated:boolean};
+-type LedgerCountsRow = {passed:number; not_applicable:number; pending:number; conflicts:number; warnings:number};
+-type LedgerProgressRow = LedgerCountsRow & {cycle_id:string; sn:string; n:number; model?:string|null; event_count:number;
++type FrozenLedger = {tester_name?:string;report_uploader?:string;archive_status?:string;archive_id?:string;
++  evidence_state?:string;release_state?:string;notification?:{state:string; error?:string|null}|null};
++type LedgerCountsRow = {applicable?:number;passed:number; not_applicable:number; pending:number; conflicts:number; warnings:number};
++type LedgerProgressRow = LedgerCountsRow & FrozenLedger & {cycle_id:string; sn:string; n:number; model?:string|null; event_count:number;
+   last_event_at?:string|null; last_station?:string|null; revision?:number|null; overall?:string|null; report_id?:string|null;
+-  report_state?:string|null; submission_state:string; notification?:{state:string; error?:string|null}|null};
+-type LedgerRow = {row_key:string; name:string; display:string; original:string; status:string; warning:string};
+-type LedgerSubmission = {id:string; revision:number; overall:string; executor_name?:string; station_id?:string|null;
++  report_state?:string|null; submission_state:string};
++type LedgerRow = {applicable?:boolean;children?:{row_key:string;verdict:string}[];row_key:string; name:string; display:string; original:string; status:string; warning:string};
++type LedgerSubmission = FrozenLedger & {id:string; revision:number; overall:string; executor_name?:string; station_id?:string|null;
+   submitted_at:string; report_id:string; report_state:string};
+-type LedgerDetail = {cycle?:{n:number; state:string}; model?:string|null; event_count?:number; rows?:LedgerRow[]; submissions?:LedgerSubmission[]};
++type LedgerDetail = {overall_if_submitted?:string;cycle?:{n:number; state:string}; model?:string|null; event_count?:number; rows?:LedgerRow[]; submissions?:LedgerSubmission[]};
+ // Live ledger states from mfg-api /factory/robot-ledgers (submission, report rendering, Feishu card).
+ const ledgerLabels: Record<string,string> = {
+   NOT_SUBMITTED:"未最终提交", SUBMITTED:"已最终提交", NEW_RECORDS_AFTER_SUBMISSION:"提交后有新记录，需重新提交",
+-  PENDING:"报告生成中", FAILED:"飞书发送失败", WAITING_REPORT:"报告生成中", QUEUED:"飞书排队中", SENDING:"飞书发送中",
++  PENDING:"报告生成中", FAILED:"报告生成失败", REPORT_FAILED:"飞书未发送", WAITING_REPORT:"飞书等待报告", QUEUED:"飞书排队中", SENDING:"飞书发送中",
+   SENT:"飞书已发送", UNCONFIGURED:"未配置飞书群"
+ };
+ function ledgerLabel(value?:string|null) {return value ? ledgerLabels[value] ?? value : "—";}
+@@ -82,7 +84,8 @@
+ function ArchiveTable({items,open}:{items:Result[];open:(id:string)=>void}) {
+   if(!items.length)return <p>暂无匹配的量产提交记录。</p>;
+   return <Table heads={["SN / 版本","工位 / 来源","提交时间","操作"]}>{items.map(a=><tr key={a.id}>
+-    <td>{a.serial_number && <strong>{a.serial_number} · </strong>}V{a.revision} · {label(a.submission_mode)}</td><td>{a.source_id} · {a.source_kind==="simulated"?"模拟":a.source_kind==="real"?"实机":"未提供"}</td>
++    <td>{a.serial_number && <strong>{a.serial_number} · </strong>}V{a.revision} · {label(a.submission_mode)}
++      {a.report_id && <FrozenStatus row={{...a,archive_status:a.status}}/>}</td><td>{a.source_id} · {a.source_kind==="simulated"?"模拟":a.source_kind==="real"?"实机":"未提供"}</td>
+     <td>{formatDate(a.submitted_at)}</td><td><button onClick={()=>open(a.id)}>查看归档</button></td></tr>)}</Table>;
+ }
+ function Catalog({id,navigate}:{id:string|null;navigate:Navigate}) {
+@@ -161,25 +164,39 @@
+   return <a className="out-report" href={root+"/ledger/"+encodeURIComponent(sn)+"/reports/"+encodeURIComponent(id)+".pdf"} target="_blank" rel="noreferrer">报告 PDF ↗</a>;
+ }
+ function LedgerCounts({row}:{row:LedgerCountsRow}) {
+-  const total=row.passed+row.not_applicable+row.pending+row.conflicts;
+-  return <><strong>{row.passed+row.not_applicable} / {total} 项完成</strong>
++  const total=row.applicable ?? row.passed+row.pending+row.conflicts;
++  return <><strong>{row.passed} / {total} 项通过</strong>
++    {row.not_applicable>0 && <span> · 不适用 {row.not_applicable} 项</span>}
+     {row.pending>0 && <span> · 待测试 {row.pending} 项</span>}
+     {row.conflicts>0 && <span> · <span className="out-badge bad">{row.conflicts} 项结论冲突须裁决</span></span>}
+     {row.warnings>0 && <span> · {row.warnings} 项多工位结论不同</span>}
+-    <ProgressTrack value={row.passed+row.not_applicable} total={total} attention={row.conflicts>0}/></>;
++    <ProgressTrack value={row.passed} total={total} attention={row.conflicts>0}/></>;
++}
++const qualityLabel:Record<string,string>={PENDING:"待审核",APPROVED:"已通过",REJECTED:"已驳回",SUPERSEDED:"已被替代"};
++const releaseLabel:Record<string,string>={NOT_RELEASED:"未放行",RELEASED:"已放行",RELEASE_PENDING:"放行待审",NEEDS_RERELEASE:"需重新放行"};
++function FrozenStatus({row}:{row:FrozenLedger & {report_state?:string|null}}) {
++  const sent=row.notification?.state;
++  return <>
++    <div>{row.report_state==="RENDERED" ? "报告已生成" : ledgerLabel(row.report_state)}
++      {sent && <> · {sent==="FAILED" ? "飞书发送失败" : ledgerLabel(sent)}</>}</div>
++    {row.archive_status && <div>质检{qualityLabel[row.archive_status] ?? row.archive_status}
++      {row.evidence_state==="READY" && " · 原件已冻结"}
++      {row.release_state && <> · {releaseLabel[row.release_state] ?? row.release_state}</>}</div>}
++    {row.tester_name && <div>实际测试人 {row.tester_name} · 报告提交人 {row.report_uploader}</div>}
++  </>;
+ }
+ function LedgerSubmissionState({row}:{row:LedgerProgressRow}) {
+   if(!row.revision)return <span className="out-badge">{ledgerLabel(row.submission_state)}</span>;
+   const rendered=row.report_state==="RENDERED";
+   return <>r{row.revision} · {row.overall} · {ledgerLabel(row.submission_state)}<br/>
+-    {rendered ? ledgerLabel(row.notification?.state) : ledgerLabel(row.report_state)}
++    <FrozenStatus row={row}/>
+     {rendered && row.report_id && <LedgerReportLink sn={row.sn} id={row.report_id}/>}</>;
+ }
+ function LedgerProgress({navigate}:{navigate:Navigate}) {
+   const [opened,setOpened]=useState<LedgerProgressRow|null>(null);
+   const query=useRead<{items:LedgerProgressRow[]}>("/ledger-progress", 15_000);
+   return <section className="out-progress"><h2>整机测试实时进度</h2>
+-    <p className="out-note"><Info aria-hidden="true" size={17}/>任一上位机同步的记录都汇总到这里；最终提交前是进行中数据，不计入正式统计。</p>
++    <p className="out-note"><Info aria-hidden="true" size={17}/>同步台账只更新测试进度，未提交的记录不计入正式统计。提交整机报告后进入质检。</p>
+     <Read query={query}>{({items})=>items.length ? <Table heads={["整机 SN · 轮次","机型","测试进度","最近记录","提交、报告与飞书","操作"]}>{items.map(row=><tr key={row.cycle_id}>
+       <td><strong>{row.sn}</strong> · 第 {row.n} 轮</td><td>{row.model||"—"}</td><td><LedgerCounts row={row}/></td>
+       <td>{row.last_station||"—"}{row.last_event_at ? " · "+formatDate(row.last_event_at) : ""}</td>
+@@ -187,15 +204,50 @@
+       <td><button onClick={()=>navigate("outgoing-units",row.sn)}>逐项进度</button> <button onClick={()=>setOpened(row)}>实测详情</button></td></tr>)}</Table> : <p>暂无进行中的整机测试记录。</p>}</Read>
+     {opened&&<ProcessEvidence key={opened.cycle_id} sn={opened.sn} n={opened.n} model={opened.model} close={()=>setOpened(null)}/>}</section>;
+ }
++function RetryReport({id,refresh}:{id:string;refresh:()=>void}) {
++  const [reason,setReason]=useState("");
++  const [attempt,setAttempt]=useState({key:"",busy:false,error:""});
++  async function submit(e:FormEvent) {
++    e.preventDefault();
++    if(attempt.busy || reason.trim().length<2)return;
++    const key=attempt.key||crypto.randomUUID();
++    setAttempt({key,busy:true,error:""});
++    try {
++      await apiRequest("/api/v1/factory/robot-ledgers/reports/"+encodeURIComponent(id)+"/retry-render",{
++        method:"POST",headers:{"X-RP1-System":"MFG","Idempotency-Key":key},body:JSON.stringify({reason:reason.trim()})
++      });
++      setReason("");
++      setAttempt({key:"",busy:false,error:""});
++      refresh();
++    } catch(error) {
++      setAttempt({key,busy:false,error:error instanceof Error ? error.message : "请刷新报告状态后重试"});
++    }
++  }
++  return <form onSubmit={submit}>
++    <input aria-label="重新生成原因" placeholder="请填写重新生成原因" value={reason} disabled={attempt.busy}
++      maxLength={500} onChange={e=>{setReason(e.target.value);setAttempt({key:"",busy:false,error:""});}}/>
++    <button disabled={attempt.busy||reason.trim().length<2}>重试生成 PDF</button>
++    {attempt.error && <span role="alert">{attempt.error}</span>}
++  </form>;
++}
+ function LedgerSection({sn}:{sn:string}) {
++  const role=useAuth().session?.user.role;
++  const canRetry=role==="SYSTEM_ADMIN" || role==="FACTORY_REVIEWER";
+   const query=useRead<LedgerDetail>("/ledger/"+encodeURIComponent(sn), 30_000);
+   return <section><h2>实时测试台账</h2><Read query={query}>{d=>!d.rows?.length ? <p>暂无该整机的实时台账记录。</p> : <>
+-    <p>第 {d.cycle?.n ?? 1} 轮 · {d.event_count ?? 0} 条记录{d.model ? " · "+d.model : ""}。“报告显示”是出厂报告中的写法；“实际结论”是原始记录，供内部复测跟进。</p>
+-    <Table heads={["项目编号","出厂检验项目","报告显示","实际结论","说明"]}>{d.rows.map(r=><tr key={r.row_key}>
+-      <td>{r.row_key}</td><td>{r.name}</td><td>{r.display}</td><td><Badge value={r.original}/></td><td>{r.warning||"—"}</td></tr>)}</Table>
+-    {d.submissions?.length ? <Table heads={["报告版本","整体结论","提交人 / 工位","提交时间","报告"]}>{d.submissions.map(s=><tr key={s.id}>
++    <p>第 {d.cycle?.n ?? 1} 轮 · {d.event_count ?? 0} 条记录{d.model ? " · "+d.model : ""}
++      {d.overall_if_submitted && <strong> · 当前报告预览 {d.overall_if_submitted}</strong>}</p>
++    <p className="out-note">当前判定包含子项核对结果。原始主项保留上报值，复测后需重新同步。历史报告保留提交时的结论。</p>
++    <Table heads={["项目编号","出厂检验项目","当前判定","原始主项","说明"]}>{d.rows.map(r=><tr key={r.row_key}>
++      <td>{r.row_key}</td><td>{r.name}</td><td><Badge value={r.display}/></td><td>{r.original}</td><td>{r.warning||"—"}
++        {r.children?.length ? <details><summary>自检子项通过 {r.children.filter(c=>c.verdict==="通过").length} / {r.children.length}</summary>
++          {r.children.map(c=><div key={c.row_key}>{c.row_key} · <Badge value={c.verdict}/></div>)}</details> : null}</td></tr>)}</Table>
++    {d.submissions?.length ? <Table heads={["报告版本","提交时结论","提交账号 / 工位","提交时间","报告与质检"]}>{d.submissions.map(s=><tr key={s.id}>
+       <td>r{s.revision}</td><td>{s.overall}</td><td>{s.executor_name||"—"} / {s.station_id||"—"}</td><td>{formatDate(s.submitted_at)}</td>
+-      <td>{s.report_state==="RENDERED" ? <LedgerReportLink sn={sn} id={s.report_id}/> : ledgerLabel(s.report_state)}</td></tr>)}</Table>
++      <td><FrozenStatus row={s}/>
++        {s.report_state==="RENDERED" && <><LedgerReportLink sn={sn} id={s.report_id}/>
++          {(canRetry || role==="FACTORY_VIEWER") && <> · <a download href={"/api/v1/factory/robot-ledgers/"+encodeURIComponent(sn)+"/reports/"+encodeURIComponent(s.report_id)+"/trace.zip"}>下载追溯包</a></>}</>}
++        {canRetry && s.report_state==="FAILED" && <RetryReport id={s.report_id} refresh={()=>void query.refetch()}/>}</td></tr>)}</Table>
+       : <p>尚未最终提交，未生成报告。</p>}</>}</Read></section>;
+ }
+ function OverviewFocus({navigate}:{navigate:Navigate}) {
+@@ -226,9 +278,10 @@
+   const query=useRead<{files:ManifestFile[];software_version:string}>("/evidence/"+encodeURIComponent(id)+"/manifest");
+   return <Read query={query}>{m=><><p>软件版本 {m.software_version}</p><Table heads={["文件","类型","大小","SHA256","原件"]}>{m.files.map(f=><tr key={f.path}><td>{f.path}</td><td>{f.kind}</td><td>{f.bytes} B</td><td><code>{f.sha256}</code></td><td><a href={root+"/evidence/"+encodeURIComponent(id)+"/file?"+new URLSearchParams({name:f.path})} download>下载</a></td></tr>)}</Table></>}</Read>;
+ }
+-function EvidenceList({items}:{items:Evidence[]}) {
++function EvidenceList({items,archive}:{items:Evidence[];archive?:Result}) {
+   const [open,setOpen]=useState("");
+   if(open)return <><button onClick={()=>setOpen("")}>返回文件清单</button><Manifest id={open}/></>;
++  if(archive?.report_id && archive.evidence_state==="READY")return <p>r{archive.report_revision} 已冻结 {archive.snapshot_count} 份原件快照。原始附件、曲线和复测记录可由提交人员在量产平台下载本次追溯包。</p>;
+   if(!items.length)return <p>该记录尚无证据文件。</p>;
+   return <Table heads={["证据编号","状态","清单"]}>{items.map(e=><tr key={e.id}><td>{e.id}</td><td><Badge value={e.state}/></td><td>{e.state==="READY" && <button onClick={()=>setOpen(e.id)}>查看文件</button>}</td></tr>)}</Table>;
+ }
+@@ -250,7 +303,12 @@
+   const pdf=query.data?.files.find(f=>f.kind==="report_pdf");
+   return pdf?<a download className="out-report" href={root+"/evidence/"+encodeURIComponent(id)+"/file?"+new URLSearchParams({name:pdf.path})}>下载本次上位机原始 PDF ↓</a>:<small>本次证据不含上位机 PDF</small>;
+ }
+-function ReportLink({id,items,date}:{id:string;items:Evidence[];date?:string}) {
++function ReportLink({id,items,date,archive,sn}:{id:string;items:Evidence[];date?:string;archive?:Result;sn?:string}) {
++  if(archive?.report_id && sn)return <div className="out-reports">
++    <FrozenStatus row={{...archive,archive_status:archive.status}}/>
++    {archive.report_state==="RENDERED" && <LedgerReportLink sn={sn} id={archive.report_id}/>}
++    <small>报告版本 r{archive.report_revision} · {formatDate(archive.submitted_at)}</small>
++  </div>;
+   const evidence=items.find(e=>e.state==="READY"&&(!e.archive_id||e.archive_id===id));
+   return <div className="out-reports">{evidence?<OriginalPdf id={evidence.id}/>:<small>上位机原件尚未就绪</small>}
+     <a className="out-report" href={root+"/archives/"+encodeURIComponent(id)+"/latest-report.pdf"} target="_blank" rel="noreferrer">此 SN 最新汇总 PDF ↗</a>
+@@ -298,23 +356,24 @@
+   const query=useRead<UnitDetail>("/unit?"+new URLSearchParams({sn}));
+   const [tab,setTab]=useState("项目结果");
+   return <><PageTitle eyebrow="UNIT INSPECTION" title={sn} trailing={<button onClick={()=>navigate("outgoing-units")}>返回整机台账</button>}/>
++    <LedgerSection sn={sn}/>
+     <Read query={query}>{u=>{
+       const a=u.archives[0];
+-      return <div className="out-inspection"><aside><div className="out-portrait"><img src="/assets/rp1-hero-full.webp" alt="RP1 整机"/></div><h2>整机测试记录</h2><dl className="out-meta">
+-        <dt>机型 / 工位</dt><dd>{u.model} / {a?.source_id||"—"}</dd><dt>工单</dt><dd>{u.order_no||"—"}</dd><dt>提交版本</dt><dd>{a?"V"+a.revision+" · "+label(a.submission_mode):"尚无提交"}</dd><dt>最新项目结果</dt><dd><TestProgress counts={u.counts}/></dd></dl>{a && <ReportLink id={a.id} items={u.evidence} date={a.submitted_at}/>}</aside>
+-        <section><h2>逐项检验结果</h2><div className="out-verdicts">{verdicts.map(v=><span key={v}><Badge value={v}/> {u.projects.filter(project=>project.verdict===v).length}</span>)}</div><nav aria-label="检验详情">{["项目结果","镜像与无线","原始 17 列","提交历史","证据文件"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</nav>
+-          {tab==="项目结果" && <Table heads={["项目编号","出厂检验项目","测试判定","依据"]}>{u.projects.map(p=><tr key={p.case_code}><td>{p.case_code}</td><td>{p.test_name}</td><td><Badge value={p.verdict}/></td><td>{p.archive_id && <button onClick={()=>navigate("outgoing-results",p.archive_id)}>来源记录</button>}</td></tr>)}</Table>}
++      return <div className="out-inspection"><aside><div className="out-portrait"><img src="/assets/rp1-hero-full.webp" alt="RP1 整机"/></div><h2>整机归档记录</h2><dl className="out-meta">
++        <dt>机型 / 工位</dt><dd>{u.model} / {a?.source_id||"—"}</dd><dt>工单</dt><dd>{u.order_no||"—"}</dd><dt>提交版本</dt><dd>{a?"V"+a.revision+" · "+label(a.submission_mode):"尚无提交"}</dd><dt>归档项目结果</dt><dd><TestProgress counts={u.counts}/></dd></dl>{a && <ReportLink id={a.id} items={u.evidence} date={a.submitted_at} archive={a} sn={sn}/>}</aside>
++        <section><h2>已归档的逐项结果</h2><p>下表保留各项目最近一次归档的原始判定，可能来自不同轮次。本轮结果请查看上方实时测试台账。</p><div className="out-verdicts">{verdicts.map(v=><span key={v}><Badge value={v}/> {u.projects.filter(project=>project.verdict===v).length}</span>)}</div><nav aria-label="检验详情">{["项目结果","镜像与无线","原始 17 列","提交历史","证据文件"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</nav>
++          {tab==="项目结果" && <Table heads={["项目编号","出厂检验项目","归档判定","依据"]}>{u.projects.map(p=><tr key={p.case_code}><td>{p.case_code}</td><td>{p.test_name}</td><td><Badge value={p.verdict}/></td><td>{p.archive_id && <button onClick={()=>navigate("outgoing-results",p.archive_id)}>来源记录</button>}</td></tr>)}</Table>}
+           {tab==="镜像与无线" && (u.inspections?.some(r=>r.projects) ? <WirelessHistory items={u.inspections}/> : <InspectionPanel items={u.inspections??[]}/>)}
+           {tab==="原始 17 列" && (a?<RawRows key={a.id} id={a.id}/>:<p>尚无已提交的原始记录。</p>)}
+           {tab==="提交历史" && <ArchiveTable items={u.archives} open={id=>navigate("outgoing-results",id)}/>}
+-          {tab==="证据文件" && <EvidenceList items={u.evidence}/>}</section></div>;
+-    }}</Read><LedgerSection sn={sn}/></>;
++          {tab==="证据文件" && <EvidenceList items={u.evidence} archive={a}/>}</section></div>;
++    }}</Read></>;
+ }
+ function ArchiveRecord({id,navigate}:{id:string;navigate:Navigate}) {
+   const query=useRead<RecordDetail>("/archives/"+encodeURIComponent(id)+"?cells_only=true");
+   return <><PageTitle eyebrow="FACTORY RESULT" title="归档详情" trailing={<button onClick={()=>navigate("outgoing-results")}>返回结果查询</button>}/>
+-    <Read query={query}>{a=><><section><h2>{a.serial_number} · V{a.revision}</h2><p>{a.model} · {a.source_id} · {label(a.submission_mode)} · {formatDate(a.submitted_at)}</p><ReportLink id={id} items={a.evidence}/>
+-    </section><section><h2>专项与原始记录</h2><RawRows id={id}/></section><section><h2>证据文件</h2><EvidenceList items={a.evidence}/></section></>}</Read></>;
++    <Read query={query}>{a=><><section><h2>{a.serial_number} · V{a.revision}</h2><p>{a.model} · {a.source_id} · {label(a.submission_mode)} · {formatDate(a.submitted_at)}</p><ReportLink id={id} items={a.evidence} archive={a} sn={a.serial_number}/>
++    </section><section><h2>专项与原始记录</h2><RawRows id={id}/></section><section><h2>证据文件</h2><EvidenceList items={a.evidence} archive={a}/></section></>}</Read></>;
+ }
+ export default function OutgoingTests({view,id,navigate}:{view:OutgoingView;id:string|null;navigate:Navigate}) {
+   const {session} = useAuth();
+--- a/frontend/nginx.conf
++++ b/frontend/nginx.conf
+@@ -154,6 +154,19 @@
+         proxy_set_header X-Forwarded-Proto $scheme;
+     }
+
++    # Browser download links have no custom client header. Manufacturing checks
++    # the site session and operator role before streaming any original evidence.
++    location ~ ^/api/v1/factory/robot-ledgers/[^/]+/reports/[a-fA-F0-9-]+/trace\.zip$ {
++        set $mfg_trace_upstream http://mfg-api:8000;
++        proxy_pass $mfg_trace_upstream;
++        proxy_buffering off;
++        proxy_read_timeout 300s;
++        proxy_set_header X-RP1-Internal-Identity "";
++        proxy_set_header Host $host;
++        proxy_set_header X-Real-IP $remote_addr;
++        proxy_set_header X-Forwarded-Proto $scheme;
++    }
++
+     location ~ ^/api/v1/(work-orders|whole-machine/presence/[^/]+|factory/(robot-result-archives|evidence|sn-plan|robots/presence|robot-ledgers)(/.*)?)$ {
+         proxy_http_version 1.1;
+         proxy_pass $rp1_native_api;

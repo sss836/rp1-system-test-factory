@@ -1,28 +1,15 @@
-"""Outgoing test report of a final submission.
-
-Only catalog names and display values are printed: 通过 / 通过（不适用） / 未测试 / 需复测 / 待复核, and the overall
-通过 / 部分功能待测试. Original verdicts, notes and measured summaries stay in the submission
-snapshot and the ledger; they are never copied into this file, so "不通过" cannot appear even
-through free text.
-"""
+"""Public, illustrated ledger report. Never print raw observations or notes."""
 
 from __future__ import annotations
 
-from io import BytesIO
 from pathlib import Path
-from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from app.services import deploy_revision
 from app.services import ledger_core as core
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 FORBIDDEN = "不通过"
 DISPLAY = ("通过", "通过（不适用）", *core.OPEN_DISPLAYS, core.LEGACY_PENDING)
@@ -35,7 +22,9 @@ LEGACY_NOTE = (
 
 def font():
     path = Path("/usr/share/fonts/truetype/arphic/uming.ttc")
-    face = TTFont("RP1LedgerChinese", str(path)) if path.is_file() else UnicodeCIDFont("STSong-Light")
+    face = (
+        TTFont("RP1LedgerChinese", str(path)) if path.is_file() else UnicodeCIDFont("STSong-Light")
+    )
     if face.fontName not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(face)
     return face.fontName
@@ -46,7 +35,7 @@ def local_time(value):
 
 
 def report_text(context):
-    """Every string the PDF prints, in order. Raises if a forbidden word would be printed."""
+    """Validate header, item names and public decisions before drawing."""
     rows = context["report_rows"]
     if any(row["display"] not in DISPLAY for row in rows):
         raise ValueError("报告包含无法发布的项目状态")
@@ -56,15 +45,24 @@ def report_text(context):
         "APPROVED": "已批准",
         "REJECTED": "已驳回",
     }.get(context.get("archive_status"), "待审核（以飞书审批结果为准）")
+    if context.get("backup_fingerprint"):
+        approval = "提交时待审核"
+    if context.get("derived") and context.get("archive_id"):
+        approval = "签发时状态见原件"
     totals = {label: sum(r["display"] == label for r in rows) for label in core.OPEN_DISPLAYS}
     summary = "，".join(f"{label} {n} 项" for label, n in totals.items() if n)
+    if context.get("revises_id"):
+        approval = "历史修订，审批以原归档为准"
     header = [
         ("SN", context["sn"]),
         ("机型", context.get("model") or "未登记"),
         ("测试轮次", f"第 {context['cycle_n']} 轮"),
         ("报告版本", f"r{context['revision']}"),
         ("整体结论", summary or context["overall"]),
-        ("提交人", context.get("executor_name") or "—"),
+        (
+            "提交账号" if context.get("tester_name") else "提交人",
+            context.get("executor_name") or "—",
+        ),
         ("提交工位", context.get("station_id") or "—"),
         ("提交时间", local_time(context.get("submitted_at"))),
         ("数据审批", approval),
@@ -72,74 +70,56 @@ def report_text(context):
     ]
     deployment = next((r.get("deployment") for r in rows if r["row_key"] == "SYS-001"), None)
     header.append(("部署提交号", deploy_revision.display(deployment)))
-    items = [(str(i), row["row_key"], row["name"], row["display"]) for i, row in enumerate(rows, 1)]
+    from app.services.illustrated_inputs import wireless_view
+    from app.services.special_catalog import NAMES
+
+    radio = context["radio"] if "radio" in context else wireless_view(rows)
+    zero = context.get("zero") or {}
+    items = [
+        (
+            str(int(r["row_key"][-3:])),
+            r["row_key"],
+            "软件归零测试" if r["row_key"] == "SYS-006" and zero.get("measured") else r["name"],
+            r["display"],
+        )
+        for r in sorted(rows, key=lambda r: r["row_key"])
+    ]
+    # Raw 13-row legacy projections retain their contract. Every booklet has a radio section.
+    include_radio = "radio" in context or any("supplement" in r for r in rows)
+    for code, name in NAMES.items() if include_radio else ():
+        status = radio.get(code, {}).get("status", "未关联")
+        if status not in (*DISPLAY, "未关联", "待补传", "不适用", "不通过", "已中断", "未完成"):
+            raise ValueError("无线专项状态无效")
+        items.append((str(int(code[-3:])), code, name, status))
     notes = [NOTE_NA]
-    meanings = {"未测试": "未测试表示本轮没有该项目的有效测试记录。",
-                "需复测": "需复测表示该项目已有失败或中断记录。",
-                "待复核": "待复核表示已有记录，需人工核实。"}
+    if include_radio and not radio:
+        notes.append("SYS-014、SYS-015 无线资料未关联")
+    meanings = {
+        "未测试": "未测试表示本轮没有该项目的有效测试记录。",
+        "需复测": "需复测表示该项目已有失败或中断记录。",
+        "待复核": "待复核表示已有记录，需人工核实。",
+    }
     notes.extend(meanings[label] for label, n in totals.items() if n)
     if any(r["display"] == core.LEGACY_PENDING for r in rows):
         notes.append(LEGACY_NOTE)
     elif summary:
         notes.append("本报告不作为出厂合格证明，是否放行以审批结果为准。")
     title = ("【模拟数据 simulated】" if context.get("simulated") else "") + "RP1 整机出厂测试报告"
-    strings = [title, *(x for pair in header for x in pair), *(x for item in items for x in item), *notes]
+    strings = [
+        title,
+        *(x for pair in header for x in pair),
+        *(x for item in items for i, x in enumerate(item) if not (i == 3 and item[1] in NAMES)),
+        *notes,
+    ]
     if any(FORBIDDEN in s for s in strings):
         raise ValueError("报告文本不得出现“不通过”")
     return title, header, items, notes
 
 
 def render(context) -> bytes:
-    title, header, items, notes = report_text(context)
-    name = font()
-    body = ParagraphStyle("body", fontName=name, fontSize=9.5, leading=14)
-    heading = ParagraphStyle("heading", fontName=name, fontSize=16, leading=22, spaceAfter=6)
+    from app.services.illustrated_inputs import wireless_view
+    from app.services.illustrated_pdf import Print
 
-    def cell(text):
-        return Paragraph(escape(text), body)
-
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        leftMargin=16 * mm,
-        rightMargin=16 * mm,
-        topMargin=16 * mm,
-        bottomMargin=16 * mm,
-        title=title,
-        author="RP1 量产测试系统",
-    )
-    width = A4[0] - 32 * mm
-    meta = Table(
-        [[cell(k), cell(v), cell(k2), cell(v2)] for (k, v), (k2, v2) in zip(header[:-1:2], header[1:-1:2])]
-        + [[cell(header[-1][0]), cell(header[-1][1]), "", ""]],
-        colWidths=[width * 0.14, width * 0.36, width * 0.14, width * 0.36],
-    )
-    grid = TableStyle(
-        [
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#9aa4b2")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]
-    )
-    meta.setStyle(grid)
-    meta.setStyle(TableStyle([("SPAN", (1, -1), (3, -1))]))
-    table = Table(
-        [[cell("序号"), cell("项目编号"), cell("测试内容"), cell("结果")]]
-        + [[cell(x) for x in item] for item in items],
-        colWidths=[width * 0.08, width * 0.16, width * 0.52, width * 0.24],
-        repeatRows=1,
-    )
-    style = TableStyle(grid.getCommands() + [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8edf3"))])
-    for index, item in enumerate(items, 1):
-        if item[3] in (*core.OPEN_DISPLAYS, core.LEGACY_PENDING):
-            style.add("BACKGROUND", (3, index), (3, index), colors.HexColor("#fff4e5"))
-    table.setStyle(style)
-    story = [Paragraph(escape(title), heading), meta, Spacer(1, 6 * mm), table, Spacer(1, 4 * mm)]
-    story += [Paragraph(escape(note), body) for note in notes]
-    if context.get("backup"):
-        from app.services.ledger_appendix import appendix
-        story.extend(appendix(context, name, width))
-    doc.build(story)
-    return buffer.getvalue()
+    if "radio" not in context:
+        context = {**context, "radio": wireless_view(context["report_rows"])}
+    return Print(context, font(), *report_text(context)).render()

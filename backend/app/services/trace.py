@@ -6,13 +6,11 @@ import io
 import json
 
 from app.core.errors import AppError
+from app.core.record_limits import BASE_TRACE_BYTES, MAX_TRACE_BYTES, MOTOR_COLUMNS, motor_cells
 
 
 def invalid_trace(code):
     return AppError(code, "追溯清单与原件不符或格式无效", 422)
-
-
-MAX_TRACE_BYTES = 8 * 1024**2
 
 
 # rp1.summary-trace.v1 uses the unchanged 17-column wire projection.
@@ -37,7 +35,7 @@ TRACE_FIELDS = (
 )
 
 
-def validate_trace(raw, csv_raw):
+def validate_trace(raw, csv_raw, archive=None):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_TRACE_BYTES:
         raise invalid_trace("invalid_factory_trace_size")
 
@@ -67,6 +65,16 @@ def validate_trace(raw, csv_raw):
             or {r[2] for r in rows} != {value.get("sample_id")}
         ):
             raise invalid_trace("factory_trace_csv_mismatch")
+        if len(raw) > BASE_TRACE_BYTES:
+            # Deduct only the motor cells that will be matched against the immutable CSV below.
+            allowance = sum(
+                len(json.dumps(r[i], ensure_ascii=True).encode()) - 2
+                for r in rows
+                if motor_cells(r)
+                for i in MOTOR_COLUMNS
+            )
+            if len(raw) - allowance > BASE_TRACE_BYTES:
+                raise invalid_trace("invalid_factory_trace_size")
         for name in ("rows", "edit_history", "source_history"):
             if not isinstance(value.get(name), list) or any(
                 not isinstance(r, dict) for r in value[name]
@@ -117,7 +125,12 @@ def validate_trace(raw, csv_raw):
                 raise invalid_trace("factory_trace_csv_mismatch")
         if seen != set(expected):
             bad()
+        from app.services.inspection import validate_inspection
+
+        validate_inspection(value, archive)
     except (
+        KeyError,
+        OverflowError,
         ValueError,
         TypeError,
         AttributeError,

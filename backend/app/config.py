@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     software_root: Path = Path("/var/lib/rp1-mfg/software")
     release_public_key_file: Path = Path("/run/secrets/mfg_release_public_key.pem")
     release_targets: str = "ubuntu 24.04 amd64"
+    software_publish_alerts_enabled: bool = True
     bootstrap_admins: str = ""
     # Shared HMAC secret for the platform reader's X-RP1-Internal-Identity (site mode only).
     internal_identity_secret_file: Path | None = None
@@ -35,6 +36,7 @@ class Settings(BaseSettings):
     approval_channel: Literal["feishu_approval", "off"] = "feishu_approval"
     # Station offline/online and version cards. System alerts are not affected.
     station_alerts_enabled: bool = True
+    running_test_enabled: bool = False
     env: Literal["dev", "test", "prod"] = "dev"
 
     @property

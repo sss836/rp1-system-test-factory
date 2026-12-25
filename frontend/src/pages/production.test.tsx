@@ -38,3 +38,28 @@ it.each([["/work-orders","新建工单"],["/defects","新建不良单"]])("查�
  expect(await screen.findByText("暂无记录")).toBeTruthy();
  expect(screen.queryByRole("button",{name:action})).toBeNull();
 });
+
+it.each(["MFG_OPERATOR","MFG_VIEWER"])("展示归档对应的冻结报告及独立状态 %s",async(role)=>{
+  open("/archives/aid/evidence",[role],()=>({serial_number:"RP-14",source_kind:"real",evidence:[],
+    cycle_id:"RP-14#1",report_id:"rid",report_revision:2,report_state:"RENDERED",notification:{state:"FAILED"},
+    tester_name:"张三",report_uploader:"李四",release_state:"NOT_RELEASED",evidence_state:"READY",snapshot_count:2}));
+  const pdf=await screen.findByText("下载本次整机报告 PDF");
+  expect(pdf.getAttribute("href")).toBe("/api/v1/factory/robot-ledgers/RP-14/reports/rid.pdf");
+  expect(screen.getByText(/PDF 已生成 · 飞书 发送失败 · 未放行/)).toBeTruthy();
+  expect(screen.getByText(/实际测试人 张三 · 报告提交人 李四/)).toBeTruthy();
+  expect(!!screen.queryByText("下载本次追溯包")).toBe(role==="MFG_OPERATOR");
+  expect(screen.queryByText("暂无证据包")).toBeNull();
+});
+
+it.each(["MFG_OPERATOR","MFG_QA"])("仅质检或管理员可重试生成失败的 PDF %s",async(role)=>{
+  const f=open("/archives/fail",[role],()=>({id:"fail",serial_number:"SN1",source_kind:"real",evidence:[],rows:[],
+    status:"PENDING",cycle_id:"SN1#1",report_id:"rid",report_revision:1,report_state:"FAILED",notification:{state:"REPORT_FAILED"}}));
+  expect(await screen.findByText(/PDF 生成失败/)).toBeTruthy();
+  const button=screen.queryByText("用本次冻结记录重新生成 PDF");
+  expect(!!button).toBe(role==="MFG_QA");
+  if(button){
+    fireEvent.change(screen.getByLabelText("重试原因"),{target:{value:"存储已恢复"}});
+    fireEvent.click(button);
+    await waitFor(()=>expect(f.mock.calls.some(([url,init])=>url.endsWith("/reports/rid/retry-render")&&init.method==="POST")).toBe(true));
+  }
+});

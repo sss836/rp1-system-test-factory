@@ -127,8 +127,23 @@ def validate_inspection(trace, archive=None):
                 require(0 <= link["received"] <= link["sent"] and link["sent"] > 0)
 
 
+def frozen_report(conn, uid):
+    """Resolve only an explicit unified archive link. Never look up another revision by SN."""
+    return one(
+        conn,
+        """SELECT r.id,r.state,r.storage_path,r.size_bytes,r.sha256,
+            s.sn,s.revision,s.tester_name,s.report_uploader,s.overall
+        FROM mfg_ledger_submissions s JOIN mfg_ledger_reports r ON r.submission_id=s.id
+        WHERE s.archive_id=:uid AND s.backup_fingerprint IS NOT NULL""",
+        uid=uid,
+    )
+
+
 def ready(conn, uid):
     """Never freeze a report before its advertised RP002 evidence has arrived."""
+    report = frozen_report(conn, uid)
+    if report:
+        return report["state"] == "RENDERED"
     return not one(
         conn,
         """SELECT r.id FROM mfg_effective_result_rows r
@@ -142,17 +157,25 @@ def ready(conn, uid):
 
 def snapshots(conn, sn, *, uid=None):
     """Get the immutable RP002 sources, not a mutable 'latest on this SN' lookup for a PDF."""
+    import tarfile
+
+    from app.services import wireless_results as wireless
     from app.services.result_report_evidence import _trace
+    from app.services.special_results import current_row
 
     clause = "AND a.id=:uid" if uid is not None else ""
     rows = many(
         conn,
         f"""SELECT a.id, a.serial_number,a.source_id,a.robot_id,a.submitted_at,
-        u.name AS submitter_name,a.client_version,a.trace_path,a.trace_sha256,a.sha256,
-        r.notes,r.actual_result,r.criterion,EXISTS(SELECT FROM mfg_evidence e
-          WHERE e.archive_id=a.id AND e.state='READY') AS complete
+        s.id AS frozen_id,u.name AS submitter_name,a.client_version,a.trace_path,a.trace_sha256,a.sha256,
+        a.model,a.source_kind,r.row_key,r.record_id,r.row_version,r.case_code,r.source_id_col,r.verdict,
+        r.notes,r.actual_result,r.criterion,b.manifest,b.storage_path AS bundle_path,b.id IS NOT NULL AS complete
         FROM mfg_result_archives a JOIN mfg_users u ON a.submitted_by=u.id
+        LEFT JOIN mfg_ledger_submissions s ON s.archive_id=a.id AND s.backup_fingerprint IS NOT NULL
+            AND s.wireless_digest IS NOT NULL
         JOIN mfg_result_rows r ON r.archive_id=a.id AND r.row_key='SYS-001/RP002'
+        LEFT JOIN LATERAL (SELECT id,manifest,storage_path FROM mfg_evidence
+            WHERE archive_id=a.id AND state='READY' ORDER BY completed_at DESC,id DESC LIMIT 1) b ON true
         WHERE a.serial_number=:sn {clause} ORDER BY a.submitted_at DESC,a.id DESC""",
         sn=sn,
         uid=uid,
@@ -168,6 +191,11 @@ def snapshots(conn, sn, *, uid=None):
                 "submitted_at",
                 "submitter_name",
                 "client_version",
+                "record_id",
+                "serial_number",
+                "model",
+                "source_kind",
+                "row_version",
             )
         }
         marker = MARKER in row["notes"]
@@ -179,31 +207,99 @@ def snapshots(conn, sn, *, uid=None):
         match = re.search(r"RP1-DEPLOY/1 \S+ ([0-9a-fA-F]{7,64})", row["notes"])
         item["commit"] = match.group(1) if match else ""
         item["measurements"] = []
-        if marker and row["trace_sha256"]:
+        if row["frozen_id"]:
+            from app.services import report_freeze
+
+            facts = report_freeze.read(conn, row["frozen_id"])
+            image = facts.get("wireless_image") or {}
+            item.update(
+                state="就绪",
+                applicability="适用" if image else "待复核",
+                uuid=image.get("uuid"),
+                factory=image.get("version"),
+                build=image.get("build"),
+                report_id=facts.get("assessed_rp002"),
+                runtime=image.get("version"),
+                wireless_links=facts["wireless_links"],
+            )
+            item["measurements"] = [
+                dict(wireless.project_measurement(e["record"]), origin=e["origin"])
+                for e in facts["wireless_history"]
+            ]
+        elif marker and row["trace_sha256"]:
             try:
-                data = _trace(row)["inspection"]
-                if data["robot_id"] != row["robot_id"]:
-                    raise ValueError()
-                item.update(data)
-            except (OSError, KeyError, TypeError, ValueError, AppError):
+                trace = _trace(row)
+                current_row(trace, row)
+                validate_inspection(trace, row)
+                data = trace["inspection"]
+                item.update(
+                    {
+                        k: data[k]
+                        for k in (
+                            "factory",
+                            "runtime",
+                            "uuid",
+                            "build",
+                            "revision",
+                            "board",
+                            "report_id",
+                            "profile",
+                            "plugins",
+                            "deploy",
+                            "applicability",
+                        )
+                    }
+                )
+                if row["complete"]:
+                    wireless.verify_original(row, data)
+                    item["measurements"] = wireless.measurements(data["measurements"])
+            except (
+                OSError,
+                KeyError,
+                TypeError,
+                ValueError,
+                AppError,
+                tarfile.TarError,
+                AttributeError,
+                OverflowError,
+                RecursionError,
+            ):
                 item["state"] = "证据校验异常"
         elif not marker:
             # Historical display only; never infer a measurement or recompute a verdict.
             match = re.search(r"镜像 ([0-9.]+) · RP002 插件 ([0-9.]+)", row["actual_result"])
             if match:
                 item.update(factory=match.group(1), plugins={"RP002": match.group(2)})
+        item["projects"] = wireless.projects(item)
+        for project in item["projects"]:
+            link = item.get("wireless_links", {}).get(project["code"])
+            if link:
+                project.update(
+                    verdict=link.get("verdict", "未关联"),
+                    **{k: v for k, v in link.items() if k != "verdict"},
+                )
         result.append(item)
+    wireless.mark_history(result)
     return result
 
 
 def for_archive(conn, uid, sn):
     ref = one(
         conn,
-        "SELECT source_archive_id AS aid FROM mfg_effective_result_rows WHERE archive_id=:uid AND row_key='SYS-001/RP002'",
+        """SELECT r.source_archive_id AS aid,r.record_id,a.robot_id,a.model,a.source_kind
+        FROM mfg_effective_result_rows r JOIN mfg_result_archives a ON a.id=r.archive_id
+        WHERE a.id=:uid AND a.serial_number=:sn AND r.row_key='SYS-001/RP002'""",
+        sn=sn,
         uid=uid,
     )
     items = snapshots(conn, sn, uid=ref["aid"]) if ref else []
-    return items[0] if items else None
+    if not ref:
+        return None
+    if not items or any(
+        items[0][k] != ref[k] for k in ("record_id", "robot_id", "model", "source_kind")
+    ):
+        raise AppError("archive_integrity_error", "无线原件与有效行身份不符", 500)
+    return items[0]
 
 
 def check_supplement(conn, previous, rows):

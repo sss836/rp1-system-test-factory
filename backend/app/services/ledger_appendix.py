@@ -2,14 +2,14 @@
 
 import json
 import math
-from io import BytesIO
+import re
 from xml.sax.saxutils import escape
 
 from app.services.ledger_backup import content
 from reportlab.graphics.shapes import Circle, Drawing, Line, String
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import Image, PageBreak, Paragraph, Spacer
+from reportlab.platypus import PageBreak, Paragraph, Spacer
 
 
 def number(x):
@@ -52,6 +52,22 @@ def graph(series, width, font):
     return drawing
 
 
+def channel(key, unit, ordinal):
+    """Render only typed channel identifiers and units, never an uploaded label."""
+    pattern = (
+        r"(?:battery\.(?:voltage|current|soc|temperature|power_enabled|rail48_enabled|rail5_enabled|protection)"
+        r"|joint\.[0-9]{1,3}\.(?:position|velocity|torque|policy_target|tracking_rms|motor_temperature|voltage|mos_temperature|fault_code)"
+        r"|imu\.(?:quaternion|angular_velocity|linear_acceleration)\.[wxyz]"
+        r"|host\.(?:thermal\.[0-9]{1,3}(?:\.temperature)?|cpu\.(?:[0-9]+\.)?percent|memory\.percent|uptime))"
+    )
+    label = key if re.fullmatch(pattern, key) else f"测量通道 {ordinal}"
+    return label + (
+        "  " + unit
+        if unit in ("V", "A", "%", "°C", "rad", "rad/s", "m/s²", "s", "0/1", "单位待核")
+        else ""
+    )
+
+
 def appendix(context, font, width):
     data = context["backup"]
     body = ParagraphStyle(
@@ -76,70 +92,43 @@ def appendix(context, font, width):
         story.append(Paragraph(escape(clean).replace("\n", "<br/>"), style))
 
     add("本轮测试与复测记录", title)
-    add("按工位保留历史实测。项目结论以报告首页为准。未记录的读数及时间不作推断。")
-    for problem in data["missing"]:
-        add("待补传 · " + problem)
+    add("以下为历史测量记录。项目结论以报告首页为准。")
+    if data["missing"]:
+        add(f"待补传资料共 {len(data['missing'])} 项")
+    names = {r["row_key"]: r["name"] for r in context["report_rows"]}
+    # Backups are internal evidence. Do not publish free text, attachment previews or events.
     for row in data["rows"]:
-        add(row["row_key"] + "  " + row["test_name"], title)
-        add(
-            " · ".join(
-                [
-                    row["station"],
-                    row["operator"] or "测试人未填",
-                    row["started_at"] or "开始时间缺失",
-                    row["ended_at"] or "结束时间缺失",
-                    row["verdict"] or "未测试",
-                ]
-            )
-        )
-        add(row["actual_result"] or "实测数据缺失")
-        if row["notes"]:
-            add(row["notes"])
-    for f in data["files"]:
-        cid = context["cycle_id"]
-        if f["kind"] == "attachment":
-            add("附件 · " + f["name"] + " · " + f["station"], title)
-            add("SHA256 " + f["sha256"])
-            if f["size"] <= 16 * 1024**2:
-                raw = content(cid, f)
-                if raw.startswith((b"\x89PNG", b"\xff\xd8\xff")):
-                    from PIL import Image as Raster
-
-                    try:
-                        with Raster.open(
-                            BytesIO(raw), formats=("PNG", "JPEG")
-                        ) as image:
-                            if image.width * image.height > 16000000:
-                                raise ValueError
-                            image.thumbnail((1280, 960))
-                            buf = BytesIO()
-                            image.convert("RGB").save(buf, format="JPEG", quality=88)
-                            buf.seek(0)
-                            story.append(
-                                Image(buf, width=width, height=345, kind="proportional")
-                            )
-                    except (ValueError, OSError, Raster.DecompressionBombError):
-                        add("截图预览不可用，请查看原件。")
+        key = row["row_key"]
+        if key not in names:
             continue
-        report = json.loads(content(cid, f))
+        verdict = {
+            "通过": "通过",
+            "不通过": "需复测",
+            "中断": "需复测",
+            "不适用": "通过（不适用）",
+            "未测试": "未测试",
+        }.get(row["verdict"], "待复核")
+        add(f"{key}　{names[key]}　{verdict}")
+    for f in data["files"]:
+        if f["kind"] == "attachment":
+            continue
+        report = json.loads(content(context["cycle_id"], f))
         story.append(PageBreak())
-        add("运动实测 · " + str(report["test_type"]) + " · " + f["station"], title)
+        motion = report.get("test_type")
         add(
-            f"{report['started_at']} / {report['state']} · 时长 {fmt(report.get('duration_seconds'))} s · 事件 {report.get('event_count', 0)}"
+            "运动实测"
+            + (" · " + motion if motion in ("standing", "walking", "running", "stunt") else ""),
+            title,
         )
-        if report.get("fault"):
-            add(report["fault"])
-        for e in report.get("events", []):
-            add(str(e["at"]) + "  " + json.dumps(e["detail"], ensure_ascii=False))
+        add(f"时长 {fmt(report.get('duration_seconds'))} s")
         add("曲线为分段均值，采集中断处断开。最小、均值、最大值取自完整统计。")
-        for series in report.get("trends", []):
+        for ordinal, series in enumerate(report.get("trends", []), 1):
             stats = report.get("metrics", {}).get(series["key"], {})
             add(
-                f"{series.get('label') or series['key']}  {series.get('unit') or ''}    "
-                + "  /  ".join(
-                    fmt(stats.get(k)) for k in ("minimum", "mean", "maximum")
-                )
-                + f"   缺失 {stats.get('missing', '未知')}"
+                channel(series["key"], series.get("unit"), ordinal)
+                + "    "
+                + "  /  ".join(fmt(stats.get(k)) for k in ("minimum", "mean", "maximum"))
+                + f"   缺失 {fmt(stats.get('missing'))}"
             )
             plot = graph(series, width, font)
             if plot:

@@ -1,0 +1,184 @@
+"""The archive, API and renderer share one immutable measurement projection."""
+
+import json
+
+from app.core.errors import AppError
+from app.services import frozen_wireless, motor_receipts
+from app.services import ledger_backup as backup
+from app.services.business_db import digest, many, one, query
+from app.services.report_trace import manifest_checked
+
+PUBLIC = ("wireless", "wireless_links", "wireless_digest", "motor_checks")
+
+
+def public(facts):
+    return {k: facts[k] for k in PUBLIC if k in facts}
+
+
+def persist(conn, submission_id, facts, generated=None):
+    from app.services.archive_files import publish_generated
+
+    raw = json.dumps(facts, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    path = f"ledger-reports/measurements/{submission_id}.json"
+    query(
+        conn,
+        """INSERT INTO mfg_ledger_report_facts(submission_id,storage_path,size_bytes,sha256)
+                  VALUES (:s,:p,:size,:sha)""",
+        s=submission_id,
+        p=path,
+        size=len(raw),
+        sha=digest(raw),
+    )
+    if generated is None:
+        publish_generated({path: raw})
+    else:
+        generated[path] = raw
+
+
+def read(conn, submission_id):
+    from app.services.archive_files import verified_file
+
+    entry = one(
+        conn,
+        "SELECT storage_path,size_bytes,sha256 FROM mfg_ledger_report_facts WHERE submission_id=:s",
+        s=submission_id,
+    )
+    try:
+        if not entry:
+            raise ValueError
+        with verified_file(entry["storage_path"], entry["size_bytes"], entry["sha256"]) as stream:
+            return json.load(stream)
+    except (ValueError, OSError):
+        raise AppError("report_facts_invalid", "冻结实测数据缺失或摘要不符", 409) from None
+
+
+def previous(conn, cid, robot, cutoff, sn, model):
+    for r in many(
+        conn,
+        """SELECT s.id FROM mfg_ledger_submissions s
+           JOIN mfg_ledger_report_facts f ON f.submission_id=s.id
+           WHERE s.cycle_id=:c AND s.submitted_at<=:t AND s.revises_id IS NULL
+           ORDER BY s.revision""",
+        c=cid,
+        t=cutoff,
+    ):
+        facts = read(conn, r["id"])
+        if facts["wireless_robot"] == robot:
+            for item in facts["wireless_history"]:
+                yield item["record"]
+
+    # Pre-unified companion archives have no cycle in the wireless record.
+    # Only the explicit same-cycle submission and a verified READY bundle bind them.
+    from app.services import inspection, wireless_protocol
+
+    for r in many(
+        conn,
+        """SELECT DISTINCT s.archive_id FROM mfg_ledger_submissions s
+        JOIN mfg_result_archives a ON a.id=s.archive_id
+        JOIN mfg_evidence e ON e.archive_id=a.id AND e.state='READY'
+        WHERE s.cycle_id=:c AND s.submitted_at<=:t AND s.backup_fingerprint IS NULL
+        AND a.serial_number=:sn AND a.model=:model AND a.robot_id=:robot AND a.source_kind='real'
+        AND a.submitted_at<=:t AND e.completed_at<=:t
+        AND NOT EXISTS(SELECT 1 FROM mfg_evidence n WHERE n.archive_id=a.id AND n.state='READY' AND n.completed_at>:t)
+        """,
+        c=cid,
+        t=cutoff,
+        sn=sn,
+        model=model,
+        robot=robot,
+    ):
+        for item in inspection.snapshots(conn, sn, uid=r["archive_id"]):
+            if item["state"] != "就绪" or item["applicability"] != "适用":
+                continue
+            for m in item["measurements"]:
+                row = {k: v for k, v in m.items() if k != "stages"}
+                row.update(
+                    sn=sn,
+                    robot_id=robot,
+                    source_kind="ros2",
+                    report_id=item["report_id"],
+                    image=dict(uuid=item["uuid"], version=item["factory"], build=item["build"]),
+                )
+                row["sha256"] = wireless_protocol.digest(row)
+                yield row
+
+
+def collect(
+    conn, cycle, model, robot, events, states, rows, snaps, body, cutoff, *, simulated=False
+):
+    sn, cid = cycle["sn"], cycle["cycle_id"]
+    docs = []
+    documents = []
+    try:
+        for snap in snaps:
+            m = manifest_checked({"cycle_id": cid}, snap)
+            if (
+                (m["robot_id"], m["model"], m["source_kind"])
+                != (robot, model, "simulated" if simulated else "ros2")
+                or snap["recorded_at"] > cutoff
+                or m["cycle_id"] != cid
+            ):
+                raise ValueError("备份范围不一致")
+            for f in m["files"]:
+                if f["kind"] != "facts":
+                    continue
+                doc = json.loads(backup.content(cid, f))
+                if doc["sn"] != sn or doc["cycle_id"] != cid:
+                    raise ValueError("原件范围不一致")
+                tables = backup.verified_tables(conn, doc, m, sn, cid)
+                documents.append(doc)
+                docs.append((tables, m))
+        facts = frozen_wireless.resolve(
+            sn,
+            robot,
+            cycle,
+            states.get("SYS-001", {}).get("board_batch"),
+            [t for t, _ in docs],
+            body,
+            cutoff,
+            simulated=simulated,
+            archived=previous(conn, cid, robot, cutoff, sn, model),
+        )
+        if "backup_fingerprint" in body:
+            from app.services import reimage, robot_ledger
+
+            identity = robot_ledger.identity(conn, sn)
+            tag = reimage.current(conn, sn, identity)
+            reimage.enforce(tag, states, facts, documents, identity=identity)
+        texts, checks, originals = motor_receipts.inspect_motors(
+            sn, cid, model, robot, events, states, rows, docs, cutoff
+        )
+        return dict(facts, motor_texts=texts, motor_checks=checks, motor_originals=originals)
+    except (
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        IndexError,
+        OverflowError,
+        RecursionError,
+    ):
+        raise AppError(
+            "ledger_original_invalid", "备份身份、测量批次或电机回执校验不符，请核对原件", 409
+        ) from None
+
+
+def projected(rows, facts):
+    result = {k: dict(v) for k, v in rows.items()}
+    for code, value in facts["motor_texts"].items():
+        if code in result:
+            result[code]["actual_result"] = value
+    if "SYS-001" in result:
+        root = result["SYS-001"]
+        lines = [root.get("notes", "")]
+        for code, link in facts["wireless_links"].items():
+            lines.append(
+                code
+                + " "
+                + (
+                    link.get("reason")
+                    or " ".join(link[k] for k in ("verdict", "saved", "origin", "measurement_id"))
+                )
+            )
+        root["notes"] = "\n".join(filter(None, lines))
+    return result

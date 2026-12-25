@@ -38,10 +38,33 @@ def publish(relative, data):
         os.fchmod(f.fileno(), 0o440)
         try:
             os.link(f.name, path)
+            created = True
         except FileExistsError:
+            created = False
             if path.stat().st_size != len(data) or path.read_bytes() != data:
                 raise AppError("storage_conflict", "已有原件内容冲突", 409)
-        sync_directory(path.parent)
+        try:
+            sync_directory(path.parent)
+        except OSError:
+            if created:
+                path.unlink(missing_ok=True)
+            raise
+        return created
+
+
+def publish_generated(files):
+    """Publish new UUID-named artifacts after all SQL work, before commit.
+    Never unlink a pre-existing file or any original evidence block.
+    """
+    created = []
+    try:
+        for relative, content in files.items():
+            if publish(relative, content):
+                created.append(path_for(relative))
+    except Exception:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def verified_file(relative, size, sha):

@@ -31,9 +31,32 @@ def instant(raw):
     return value if value.tzinfo else value.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
 
 
-def accept_result(conn, p, raw, user, version, *, partial=False):
+def guard_legacy_submission(conn, sn, version):
+    # Capability is negotiated per ledger, independent of the Debian package version policy.
+    from app.services.software import debian_version_compare
+
+    if (
+        version
+        and version.startswith("0.4.6+20261223.")
+        and debian_version_compare(version, "0.4.6+20261223.4") >= 0
+    ) or one(
+        conn,
+        """SELECT 1 WHERE
+        EXISTS(SELECT 1 FROM mfg_ledger_events WHERE sn=:sn AND received_identity_digest IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM mfg_ledger_submissions WHERE sn=:sn AND backup_fingerprint IS NOT NULL)""",
+        sn=sn,
+    ):
+        raise AppError(
+            "ledger_unified_required", "请用新版上位机提交整机报告，无需单独上传 CSV", 409
+        )
+
+
+def accept_result(conn, p, raw, user, version, *, partial=False, origin=None, generated=None):
     parsed = parse_result_csv(raw, p.source_id, p.source_kind)
     sn = parsed["serial_number"]
+    if generated is None:
+        lock(conn, "ledger:" + sn)
+        guard_legacy_submission(conn, sn, version)
     lock(conn, "sn:" + sn)
     scope = dict(sn=sn, robot=p.robot_id, model=parsed["model"], kind=p.source_kind)
     if one(
@@ -69,6 +92,10 @@ def accept_result(conn, p, raw, user, version, *, partial=False):
             raise AppError("missing_project_row", "请随子项提交对应项目的本次结论", 422)
         if len(keys) != len(set(keys)):
             raise AppError("duplicate_project_row", "本次选择的项目或子项有重复记录", 422)
+    if partial and p.reason.endswith("；仅补交无线复测"):
+        from app.services.inspection import check_supplement
+
+        check_supplement(conn, previous, parsed["rows"])
     station(conn, p.source_id, user)
     old = one(
         conn,
@@ -86,7 +113,10 @@ def accept_result(conn, p, raw, user, version, *, partial=False):
         )
     uid = str(uuid4())
     relative = f"results/{datetime.now(UTC):%Y/%m}/{uid}.csv"
-    publish(relative, raw)
+    if generated is None:
+        publish(relative, raw)
+    else:
+        generated[relative] = raw
     row = one(
         conn,
         """INSERT INTO mfg_result_archives(id,source_id,robot_id,serial_number,model,source_kind,
@@ -168,8 +198,29 @@ def accept_result(conn, p, raw, user, version, *, partial=False):
         )
     for kind in ("approval.review.create", "unit.recompute"):
         enqueue(conn, kind, f"{kind}:{uid}", {"archive_id": uid, "sn": sn})
-    audit(conn, "archive.upload", uid, actor=user, detail={"source_id": p.source_id, "sn": sn})
+    audit(
+        conn,
+        "archive.upload",
+        uid,
+        actor=user,
+        detail={"source_id": p.source_id, "sn": sn},
+    )
     on_archive(conn, dict(row) | {"submitted_by": user})
+    if origin is not None:
+        return origin.record(
+            conn,
+            user,
+            "archive",
+            uid,
+            row,
+            csv_stations=parsed["stations"],
+            references={
+                "sn": sn,
+                "archive_id": uid,
+                "source_id": p.source_id,
+                "csv_sha256": p.sha256,
+            },
+        )
     return row
 
 
@@ -207,13 +258,24 @@ def detail(conn, uid):
     item["rows"] = many(
         conn, "SELECT * FROM mfg_result_rows WHERE archive_id=:id ORDER BY id", id=uid
     )
+    from app.services.special_results import project
+
+    rows = effective_rows(conn, uid)
     if item["submission_mode"] == "partial":
-        item["effective_rows"] = effective_rows(conn, uid)
+        item["effective_rows"] = rows
+    details = project(conn, item, rows)
+    item["zero"] = details["zero"]
+    item["inspection"] = details["wifi"]
+    latest = latest_snapshot(conn, uid)
+    item["latest_report"] = {
+        k: latest[k] for k in ("id", "submitted_at", "source_id", "revision", "client_version")
+    }
     item["evidence"] = many(
         conn,
         "SELECT id,state,bundle_bytes,received_bytes,error FROM mfg_evidence WHERE archive_id=:id ORDER BY created_at",
         id=uid,
     )
+    link_reports(conn, [item])
     item["review"] = review_details(conn, uid)
     return item
 
@@ -230,6 +292,11 @@ def effective_rows(conn, uid):
     )
 
 
+def report_uploader(conn, snapshot):
+    user = one(conn, "SELECT name FROM mfg_users WHERE id=:id", id=snapshot["submitted_by"])
+    return user["name"] if user else None
+
+
 def latest_snapshot(conn, uid):
     return need(
         one(
@@ -241,3 +308,31 @@ def latest_snapshot(conn, uid):
             id=uid,
         )
     )
+
+
+def link_reports(conn, archives):
+    """Materialise references, not copies of the desktop's binary evidence."""
+    if not archives:
+        return
+    by_id = {str(a["id"]): a for a in archives}
+    links = many(
+        conn,
+        """SELECT s.archive_id,s.id AS submission_id,s.cycle_id,s.report_rows,
+          s.revision AS report_revision,s.tester_name,s.report_uploader,s.overall,
+          s.backup_fingerprint,r.id AS report_id,r.state AS report_state,r.sha256 AS report_sha256,
+          u.release_state, 'READY' AS evidence_state,
+          (SELECT count(*) FROM mfg_ledger_report_backups b WHERE b.report_id=r.id) AS snapshot_count
+        FROM mfg_ledger_submissions s JOIN mfg_ledger_reports r ON r.submission_id=s.id
+        LEFT JOIN mfg_units u ON u.sn=s.sn
+        WHERE s.archive_id=ANY(CAST(:ids AS uuid[])) AND s.backup_fingerprint IS NOT NULL""",
+        ids=list(by_id),
+    )
+    from app.services.robot_ledger import attach_notifications
+
+    attach_notifications(conn, links)
+    from app.services import report_freeze
+    from app.services.illustrated_inputs import supplement
+
+    for link in links:
+        link.update(report_freeze.public(supplement(link.pop("report_rows"))))
+        by_id[str(link["archive_id"])].update(link)

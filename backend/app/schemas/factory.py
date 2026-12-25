@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Literal
 
+from app.core.record_limits import MAX_CSV_BYTES
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
@@ -50,11 +51,11 @@ class FactoryRobotHeartbeat(FactoryRobotModel):
 
 
 class FactoryRobotUpload(FactoryRobotModel):
-    source_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+    source_id: str | None = Field(default=None, pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,99})?$")
     robot_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
     source_kind: Literal["real", "simulated"]
     filename: str = Field(min_length=5, max_length=200)
-    size_bytes: int = Field(ge=1, le=4 * 1024**2)
+    size_bytes: int = Field(ge=1, le=MAX_CSV_BYTES)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     verified: bool
     completed: bool

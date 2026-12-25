@@ -101,6 +101,17 @@ def mark_task_error(conn, task, error, failed):
     )
 
 
+def report_error(conn, event, error, failed):
+    if event["kind"] == "ledger.report.render" and failed:
+        query(
+            conn,
+            """UPDATE mfg_ledger_reports SET state='FAILED',error=:error
+             WHERE id=:id AND state='PENDING'""",
+            id=event["payload"]["report_id"],
+            error=error,
+        )
+
+
 def record_crash(engine, event, exc):
     """Record a failure in a new transaction after the handler's work was rolled back.
 
@@ -128,11 +139,17 @@ def record_crash(engine, event, exc):
         ).rowcount
         if not updated:
             return
+        report_error(conn, event, error, failed)
         if task:
             mark_task_error(conn, task, error, failed)
         # A failed alert.* event does not raise another alert, so alerts cannot chain; the log line remains.
         if failed and not event["kind"].startswith("alert."):
-            details = {"event": event["kind"], "sn": payload.get("sn"), "task_id": task, "error": error}
+            details = {
+                "event": event["kind"],
+                "sn": payload.get("sn"),
+                "task_id": task,
+                "error": error,
+            }
             enqueue(
                 conn,
                 "alert.worker_task_failed",
@@ -196,6 +213,7 @@ def process_outbox(conn, service, e):
             delay=delay,
             failed=failed,
         )
+        report_error(conn, e, exc.code, failed)
         task = e["payload"].get("task_id")
         if task:
             mark_task_error(conn, task, exc.code, failed)

@@ -1,0 +1,180 @@
+--- a/frontend/src/outgoing/LedgerProgress.test.tsx
++++ b/frontend/src/outgoing/LedgerProgress.test.tsx
+@@ -136,3 +136,33 @@
+   expect(headers[0].get("X-RP1-System")).toBe("MFG");
+   expect(JSON.parse(String(retryCalls[0].body))).toEqual({reason:"已修复渲染服务"});
+ });
++
++it("requires a read-only preview, reason and explicit confirmation for a correction",async()=>{
++  role="FACTORY_REVIEWER";
++  const calls:RequestInit[]=[];
++  const mock=vi.mocked(fetch);
++  const original=mock.getMockImplementation()!;
++  mock.mockImplementation((input,init)=>{
++    if(String(input).endsWith("/revision-preview"))return Promise.resolve(Response.json({data:{
++      preview_digest:"d".repeat(64),cutoff:"2026-12-22T00:00:00Z",can_revise:true,blocked:[],
++      wireless_links:{"SYS-014":{verdict:"已中断",origin:"robot"},"SYS-015":{reason:"没有本轮记录"}},
++      motor_checks:{"SYS-004":{reason:"量程 24/24",recovered:true}}
++    }}));
++    if(String(input).endsWith("/revisions")){
++      calls.push(init!);
++      return Promise.resolve(Response.json({data:{revision:2}}));
++    }
++    return original(input,init);
++  });
++  render(<QueryClientProvider client={cache}><OutgoingTests view="outgoing-units" id={sn} navigate={vi.fn()}/></QueryClientProvider>);
++  fireEvent.click(await screen.findByText("只读检查报告"));
++  await screen.findByText(/可用同次原件恢复/);
++  expect(screen.getByText(/已中断.*机器人摘要/)).toBeTruthy();
++  const save=screen.getByText("确认生成修订版") as HTMLButtonElement;
++  fireEvent.change(screen.getByLabelText("修订原因"),{target:{value:"核对原件"}});
++  expect(save.disabled).toBe(true);
++  expect(calls).toHaveLength(0);
++  fireEvent.click(screen.getByLabelText(/已核对原件/));fireEvent.click(save);
++  await waitFor(()=>expect(calls).toHaveLength(1));
++  expect(JSON.parse(String(calls[0].body))).toEqual({preview_digest:"d".repeat(64),confirmed:true,reason:"核对原件"});
++});
+--- a/frontend/src/outgoing/OutgoingTests.tsx
++++ b/frontend/src/outgoing/OutgoingTests.tsx
+@@ -33,7 +33,8 @@
+ type RecordDetail = Result & SpecialArchive & {inspection?:Inspection & WifiRecord;filename:string; sha256:string; rows:Row[]; effective_rows?:Row[]; evidence:Evidence[]};
+ type Listing<T> = {items:T[];next_cursor:string|null};
+ type Overview = {throughput:number; station_submissions?: {submissions:number}[]; fpy?: {completed:number}; online_stations:number; includes_simulated:boolean};
+-type FrozenLedger = {tester_name?:string;report_uploader?:string;archive_status?:string;archive_id?:string;
++type RadioLinks = Record<string,{reason?:string;verdict?:string;saved?:string;origin?:"local"|"robot"|"archive";measurement_id?:string}>;
++type FrozenLedger = {wireless_links?:RadioLinks;revises_id?:string;revision_reason?:string;tester_name?:string;report_uploader?:string;archive_status?:string;archive_id?:string;
+   evidence_state?:string;release_state?:string;notification?:{state:string; error?:string|null}|null};
+ type LedgerCountsRow = {applicable?:number;passed:number; not_applicable:number; pending:number; conflicts:number; warnings:number};
+ type LedgerProgressRow = LedgerCountsRow & FrozenLedger & {cycle_id:string; sn:string; n:number; model?:string|null; event_count:number;
+@@ -44,7 +45,7 @@
+   submitted_at:string; report_id:string; report_state:string};
+ type LedgerDetail = {overall_if_submitted?:string;cycle?:{n:number; state:string}; model?:string|null; event_count?:number; rows?:LedgerRow[]; submissions?:LedgerSubmission[]};
+ // Live ledger states from mfg-api /factory/robot-ledgers (submission, report rendering, Feishu card).
+-const ledgerLabels: Record<string,string> = {
++const ledgerLabels: Record<string,string> = {SUPPRESSED:"历史修订，未推送飞书",
+   NOT_SUBMITTED:"未最终提交", SUBMITTED:"已最终提交", NEW_RECORDS_AFTER_SUBMISSION:"提交后有新记录，需重新提交",
+   PENDING:"报告生成中", FAILED:"报告生成失败", REPORT_FAILED:"飞书未发送", WAITING_REPORT:"飞书等待报告", QUEUED:"飞书排队中", SENDING:"飞书发送中",
+   SENT:"飞书已发送", UNCONFIGURED:"未配置飞书群"
+@@ -179,6 +180,8 @@
+   return <>
+     <div>{row.report_state==="RENDERED" ? "报告已生成" : ledgerLabel(row.report_state)}
+       {sent && <> · {sent==="FAILED" ? "飞书发送失败" : ledgerLabel(sent)}</>}</div>
++    <WirelessLinks links={row.wireless_links}/>
++    {row.revision_reason && <div>修订原因 {row.revision_reason}</div>}
+     {row.archive_status && <div>质检{qualityLabel[row.archive_status] ?? row.archive_status}
+       {row.evidence_state==="READY" && " · 原件已冻结"}
+       {row.release_state && <> · {releaseLabel[row.release_state] ?? row.release_state}</>}</div>}
+@@ -204,6 +207,69 @@
+       <td><button onClick={()=>navigate("outgoing-units",row.sn)}>逐项进度</button> <button onClick={()=>setOpened(row)}>实测详情</button></td></tr>)}</Table> : <p>暂无进行中的整机测试记录。</p>}</Read>
+     {opened&&<ProcessEvidence key={opened.cycle_id} sn={opened.sn} n={opened.n} model={opened.model} close={()=>setOpened(null)}/>}</section>;
+ }
++function WirelessLinks({links}:{links?:RadioLinks}) {
++  if(!links)return null;
++  const sources={local:"本机原件",robot:"机器人摘要",archive:"可信归档"};
++  return <>{Object.entries(links).map(([code,link])=><div key={code} title={link.measurement_id}>
++    {code} · {link.verdict||link.reason}
++    {link.saved && <> · {formatDate(link.saved)}</>}
++    {link.origin && <> · {sources[link.origin]}</>}
++  </div>)}</>;
++}
++
++type Preview = {
++  preview_digest:string; cutoff:string; can_revise:boolean; existing?:{revision:number}; blocked:string[];
++  wireless_links:RadioLinks; motor_checks:Record<string,{reason:string;recovered:boolean}>;
++};
++function Revision({id,refresh}:{id:string;refresh:()=>void}) {
++  const base="/api/v1/factory/robot-ledgers/reports/"+encodeURIComponent(id);
++  const [preview,setPreview]=useState<Preview>();
++  const [reason,setReason]=useState("");
++  const [confirmed,setConfirmed]=useState(false);
++  const [key,setKey]=useState("");
++  const [busy,setBusy]=useState(false);
++  const [message,setMessage]=useState("");
++  async function run(save:boolean) {
++    if(busy)return;
++    setBusy(true);setMessage("");
++    try {
++      if(save && preview && confirmed && preview.can_revise && reason.trim().length>=2){
++        const attempt=key||crypto.randomUUID();
++        setKey(attempt);
++        const r=await apiRequest<{revision:number}>(base+"/revisions",{
++          method:"POST",headers:{"X-RP1-System":"MFG","Idempotency-Key":attempt},
++          body:JSON.stringify({confirmed:true,reason:reason.trim(),preview_digest:preview.preview_digest})
++        });
++        setMessage("已登记修订 r"+r.revision+"，请查看报告生成状态");
++        setPreview(undefined);refresh();
++      } else if(!save) {
++        setConfirmed(false);setKey("");setReason("");setPreview(undefined);
++        setPreview(await apiRequest<Preview>(base+"/revision-preview",{headers:{"X-RP1-System":"MFG"},timeoutMs:60000}));
++      }
++    } catch(error) {
++      setMessage(error instanceof Error?error.message:"请重新检查报告");
++    } finally { setBusy(false); }
++  }
++  return <div>
++    <button type="button" disabled={busy} onClick={()=>void run(false)}>只读检查报告</button>
++    {preview && <div>
++      <div>原提交截止时间 {formatDate(preview.cutoff)}</div>
++      <WirelessLinks links={preview.wireless_links}/>
++      {Object.entries(preview.motor_checks).map(([code,c])=><div key={code}>{c.reason}{c.recovered && " · 可用同次原件恢复"}</div>)}
++      {preview.blocked.map(text=><div key={text}>{text}</div>)}
++      {preview.existing && <div>已有修订 r{preview.existing.revision}</div>}
++      {preview.can_revise && <>
++        <input aria-label="修订原因" maxLength={500} disabled={busy} placeholder="填写修订原因" value={reason}
++          onChange={e=>{setReason(e.target.value);setKey("");}}/>
++        <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>
++          已核对原件，保留原报告与审批记录，不发送飞书</label>
++        <button type="button" disabled={busy||!confirmed||reason.trim().length<2} onClick={()=>void run(true)}>确认生成修订版</button>
++      </>}
++    </div>}
++    {message && <div role="status">{message}</div>}
++  </div>;
++}
++
+ function RetryReport({id,refresh}:{id:string;refresh:()=>void}) {
+   const [reason,setReason]=useState("");
+   const [attempt,setAttempt]=useState({key:"",busy:false,error:""});
+@@ -247,6 +313,7 @@
+       <td><FrozenStatus row={s}/>
+         {s.report_state==="RENDERED" && <><LedgerReportLink sn={sn} id={s.report_id}/>
+           {(canRetry || role==="FACTORY_VIEWER") && <> · <a download href={"/api/v1/factory/robot-ledgers/"+encodeURIComponent(sn)+"/reports/"+encodeURIComponent(s.report_id)+"/trace.zip"}>下载追溯包</a></>}</>}
++        {canRetry && s.report_state==="RENDERED" && !s.revises_id && <Revision id={s.report_id} refresh={()=>void query.refetch()}/>}
+         {canRetry && s.report_state==="FAILED" && <RetryReport id={s.report_id} refresh={()=>void query.refetch()}/>}</td></tr>)}</Table>
+       : <p>尚未最终提交，未生成报告。</p>}</>}</Read></section>;
+ }
+--- a/frontend/src/outgoing/SpecialResults.tsx
++++ b/frontend/src/outgoing/SpecialResults.tsx
+@@ -19,7 +19,7 @@
+   meets_target: boolean|null; avg_ms?: number; max_ms?: number; mbps?: number;
+ };
+ type Measurement = {
+-  measurement_id: string; code: string; saved: string; status: string; restored: boolean; verdict: string;
++  origin?:"local"|"robot"|"archive"; report_id?:string|null; measurement_id: string; code: string; saved: string; status: string; restored: boolean; verdict: string;
+   stages: Stage[]; signal_pct?: number; freq_mhz?: number; channel?: number; dhcp_ms?: number;
+   start_ms?: number; connect_ms?: number;
+ };
+@@ -28,7 +28,7 @@
+   state: string; source_kind?: string; row_version?: number; image_warning?: string; client_version?: string;
+   record_id?: string; report_id?: string; uuid?: string; factory?: string; runtime?: string; build?: string;
+   deploy?: string; commit?: string; profile?: string; plugins?: Record<string,string>; applicability?: string;
+-  projects?: {code: string; name: string; verdict: string; count: number}[];
++  projects?: {reason?:string; code: string; name: string; verdict: string; count: number}[];
+   measurements: Measurement[];
+ };
+ export type SpecialArchive = Origin & {
+@@ -114,6 +114,7 @@
+     </table></div>
+     {extra && <p>{extra}</p>}
+     <small>测量编号 {m.measurement_id}</small>
++    {m.origin && <p>来源 {({local:"本机原件",robot:"机器人摘要",archive:"可信归档"})[m.origin]} · 原 RP002 {m.report_id||"未记录"}</p>}
+   </div>;
+ }
+
+@@ -139,6 +140,7 @@
+         return <div className="zw-project" key={p.code}>
+           <div className="zw-heading"><h4><span>{p.code}</span>{p.name}</h4>
+             {rows.length?<small>最近一次 · 共 {p.count} 次测量</small>:<Verdict text={p.verdict}/>}</div>
++          {p.reason && <p>{p.reason}</p>}
+           {rows.length>0 && <Signal row={rows[0]}/>}
+           {rows.length>1 && <details><summary>查看历史测量（{rows.length-1}）</summary>
+             {rows.slice(1).map(m=><Signal row={m} key={m.measurement_id}/>)}</details>}

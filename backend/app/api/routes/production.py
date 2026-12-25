@@ -412,6 +412,8 @@ def unit(sn: str, request: Request, user: Reader):
             WHERE a.serial_number=:sn ORDER BY a.submitted_at DESC,a.id DESC""",
             sn=sn,
         )
+        from app.services.results import link_reports
+        link_reports(conn,row["archives"])
         row["evidence"] = many(
             conn,
             """SELECT e.id,e.state,e.archive_id FROM mfg_evidence e JOIN mfg_result_archives a ON a.id=e.archive_id
@@ -428,6 +430,9 @@ def unit(sn: str, request: Request, user: Reader):
         row["releases"] = many(
             conn, "SELECT * FROM mfg_releases WHERE sn=:sn ORDER BY decided_at DESC", sn=sn
         )
+        from app.services.inspection import snapshots
+
+        row["inspections"] = snapshots(conn, sn)
         row["review"] = row["archives"][0]["review"] if row["archives"] else None
         return ok(row)
 

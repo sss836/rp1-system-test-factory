@@ -24,7 +24,35 @@ jobs:
           ref: e75da71b5935df9e2f195aa133c22d56431fee95
           path: .contract-u4
           persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y fonts-arphic-uming poppler-utils
       - run: make lint test
+      - uses: actions/checkout@v4
+        with:
+          repository: sss836/rp1-monitor-app
+          ref: e1b10bd3b7d6eb1aca163222048e39372f03bf36
+          path: .contract-unified
+          persist-credentials: false
+      - name: Test unified submission against the actual .4 client
+        working-directory: backend
+        env:
+          PYTHONPATH: ../.contract-unified/src:../.contract-unified/tests
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: ../.venv/bin/python -m pytest -q tests/integration/test_backup.py tests/integration/test_unified.py
+      - uses: actions/checkout@v4
+        with:
+          repository: sss836/rp1-monitor-app
+          ref: 5b5feec9bce1dbe288de574e6aa8464055eab479
+          path: .contract-seven
+          persist-credentials: false
+      - name: Verify wireless and motor receipts against the .7 client
+        working-directory: backend
+        env:
+          PYTHONPATH: ../.contract-seven/src:../.contract-seven/tests
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: >-
+          ../.venv/bin/python -m pytest -q
+          tests/integration/test_unified.py tests/integration/test_wireless_contract.py
+          tests/integration/test_motor_review_completion.py
   web:
     runs-on: ubuntu-latest
     defaults: {run: {working-directory: frontend}}

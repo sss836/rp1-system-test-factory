@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
 
 from app.core.errors import AppError
+from app.core.record_limits import MAX_TRACE_BYTES
 
 CHUNK = 4 * 1024**2
 KINDS = {
@@ -134,6 +135,43 @@ def inspect_bundle(stream, length, manifest_sha, archive):
                 declared.add(name)
             if declared != set(contents):
                 raise invalid()
+            trace_item = next(i for i in manifest["files"] if i["kind"] == "trace")
+            if trace_item["bytes"] > MAX_TRACE_BYTES:
+                raise invalid()
+            with tar.extractfile(trace_item["path"]) as src:
+                trace = json.load(src)
+            if isinstance(trace, dict) and "inspection" in trace:
+                inspection = trace["inspection"]
+                if not any(i["kind"] == "report_pdf" for i in manifest["files"]):
+                    raise invalid()
+                matches = [
+                    i
+                    for i in manifest["files"]
+                    if i["kind"] == "board_report" and i["sha256"] == inspection["board_sha256"]
+                ]
+                if len(matches) != 1 or matches[0]["bytes"] > 8 * 1024**2:
+                    raise invalid()
+                with tar.extractfile(matches[0]["path"]) as src:
+                    board = json.load(src)
+                if (
+                    board.get("report_id") != inspection["report_id"]
+                    or board.get("robot_id") != inspection["robot_id"]
+                    or board.get("source_kind") != "ros2"
+                ):
+                    raise invalid()
+                env = board["factory_observations"]["environment"]
+                for field, part, name in (
+                    ("factory", "image", "VERSION"),
+                    ("runtime", "runtime", "VERSION"),
+                    ("board", "image", "BOARD"),
+                    ("runtime_board", "runtime", "BOARD"),
+                    ("revision", "image", "REVISION"),
+                    ("runtime_revision", "runtime", "REVISION"),
+                ):
+                    if inspection[field] and env[part][name] != inspection[field]:
+                        raise invalid()
+                if inspection["uuid"] and env["image"]["IMAGE_UUID"].lower() != inspection["uuid"]:
+                    raise invalid()
             return manifest
     except (
         ValueError,

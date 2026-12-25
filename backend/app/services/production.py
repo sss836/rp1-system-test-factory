@@ -7,6 +7,7 @@ from zipfile import BadZipFile, ZipFile
 
 from app.config import settings
 from app.core.errors import AppError
+from app.core.record_limits import PLAN_FIELD_CHARS
 from app.services.business_db import enqueue, json_value, lock, many, one, query
 from app.services.result_csv import CATALOG, VERDICTS
 from openpyxl import load_workbook
@@ -51,6 +52,8 @@ def parse_plan_file(filename, raw):
 def bounded_rows(it):
     result = []
     for n, row in enumerate(it, 1):
+        if any(isinstance(v, str) and len(v) > PLAN_FIELD_CHARS for v in row):
+            raise AppError("invalid_plan", "计划字段过长", 422)
         if n == 1 and row and str(row[0]).strip().lower() in {"sn", "样品编号", "样品sn"}:
             continue
         if len(result) >= 5000:
@@ -107,6 +110,7 @@ def compute_unit_summary(rows_by_archive, catalog, model):
         ):
             if row["level"] == "项目":
                 latest[row["case_code"]] = {
+                    "test_name": row.get("test_name"),
                     "verdict": row["verdict"],
                     "archive_id": head["id"],
                     "status": head["status"],
@@ -125,7 +129,12 @@ def compute_unit_summary(rows_by_archive, catalog, model):
         elif info["verdict"] != "通过" or info["status"] != "APPROVED":
             all_pass = False
         counts[info["verdict"]] += 1
-        projects[code] = info | {"test_name": item["test_name"]}
+        name = item["test_name"]
+        if code == "SYS-006" and info.get("test_name"):
+            from app.services.special_catalog import display_zero
+
+            name = display_zero(info["test_name"])
+        projects[code] = info | {"test_name": name}
     state = "TESTING"
     if counts["不通过"]:
         state = "HAS_FAIL"
@@ -167,7 +176,7 @@ def recompute(conn, sn):
     grouped = {a["id"]: [] for a in archives}
     for row in many(
         conn,
-        """SELECT r.id,r.archive_id,r.case_code,r.level,r.verdict,r.ended_at FROM mfg_effective_result_rows r JOIN
+        """SELECT r.id,r.archive_id,r.case_code,r.level,r.test_name,r.verdict,r.ended_at FROM mfg_effective_result_rows r JOIN
         mfg_result_archives a ON a.id=r.archive_id WHERE a.id=ANY(CAST(:ids AS uuid[]))""",
         ids=list(grouped),
     ):

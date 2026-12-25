@@ -34,7 +34,6 @@ def test_csv_and_trace_reject_identity_changes(sample_export):
     assert parse_result_csv(raw, meta["source_id"], "simulated")["serial_number"] == "000Syn"
     with pytest.raises(AppError):
         parse_result_csv(raw, meta["source_id"], "real")
-    with pytest.raises(AppError):
-        parse_result_csv(raw, "other", "simulated")
+    assert parse_result_csv(raw, "other", "simulated")["stations"] == [meta["source_id"]]
     with pytest.raises(AppError):
         validate_trace(trace, raw.replace(b"000Syn", b"000Other"))

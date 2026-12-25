@@ -3,6 +3,7 @@
 import math
 import re
 from collections import Counter
+from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -10,11 +11,15 @@ from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from app.services.report_channels import report_channels
+from app.services.report_header import Header
+from app.services.report_motion_summary import JOINT_FIELDS, NUMBER, metrics_from_text
 from app.services.result_csv import CATALOG
 from app.services.result_report_evidence import MOTIONS
+from app.services.special_catalog import display_zero
 from reportlab.graphics.shapes import Circle, Drawing, Line, String
 from reportlab.graphics.shapes import Path as PlotPath
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -30,11 +35,12 @@ ARCHIVE_STATUS = {
     "SUPERSEDED": "已被后续提交替代",
 }
 BOARD_GROUPS = (
-    ("主控、镜像与通信接口", ("RP001", "RP002", "RP003", "RP005", "RP007", "RP008")),
-    ("USB 与电池管理", ("RP011", "RP012", "RP013", "RP020", "RP021", "RP022")),
+    ("主控温度、镜像、以太网与板卡标识", ("RP001", "RP002", "RP003", "RP034")),
+    ("基础软件、CAN 接口与 IMU 命名", ("RP005", "RP007", "RP008")),
+    ("USB 设备与电池管理接口", ("RP011", "RP012", "RP013", "RP020", "RP021")),
     (
-        "串口、主板、IMU 与 BMS 恢复",
-        ("RP029", "RP034", "IMU_CONTINUOUS", "IMU_FIRMWARE", "BMS_RECOVERY"),
+        "串口、固件、IMU 连续性与 BMS 恢复",
+        ("RP029", "RP022", "IMU_FIRMWARE", "IMU_CONTINUOUS", "BMS_RECOVERY"),
     ),
 )
 WIDTH = 178 * mm
@@ -53,7 +59,7 @@ def report_font():
     return font.fontName
 
 
-def _text(value, size=9, *, heading=False):
+def _text(value, size=9, *, header=False, heading=False, center=False):
     style = ParagraphStyle(
         "report",
         fontName=report_font(),
@@ -63,9 +69,11 @@ def _text(value, size=9, *, heading=False):
         keepWithNext=heading,
         textColor=colors.black,
     )
+    if center:
+        style.alignment = TA_CENTER
     # Paragraph's XML parser must never see raw upload text or unsupported control characters.
     clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value))
-    return Paragraph(escape(clean).replace("\n", "<br/>"), style)
+    return (Header if header else Paragraph)(escape(clean).replace("\n", "<br/>"), style)
 
 
 def _table(headers, data, fractions, *, size=8.5, pad=5, caption=None):
@@ -78,7 +86,8 @@ def _table(headers, data, fractions, *, size=8.5, pad=5, caption=None):
         ("LINEBELOW", (0, 0), (-1, 0), 0.85, colors.black),
         ("GRID", (0, 0), (-1, -1), 0.35, colors.black),
     ]
-    values = [[_text(c, size) for c in line] for line in (headers, *data)]
+    values = [[_text(c, size, header=True) for c in headers]]
+    values.extend([_text(c, size) for c in line] for line in data)
     if caption:
         values.insert(0, [_text(caption, size)] + [""] * (len(headers) - 1))
         styles.append(("SPAN", (0, 0), (-1, 0)))
@@ -212,17 +221,314 @@ def _chart(trend, width):
     return plot
 
 
-def _motion_pages(report, key, segments, rows, provenance):
+def _measurement(v):
+    if not _numeric(v):
+        return "—"
+    if 0 < abs(v) < 0.001 or abs(v) >= 1e5:
+        return f"{v:.2e}"
+    return f"{v:.3f}".rstrip("0").rstrip(".") if v else "0"
+
+
+def _measurement_table(headers, data, widths, *, groups=(), size=8.6):
+    """Use repeatable headers and aligned numeric cells for printed measurements."""
+    header_rows = 2 if groups else 1
+    style = [
+        ("FONTNAME", (0, 0), (-1, -1), report_font()),
+        ("FONTNAME", (1, header_rows), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, -1), size),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BACKGROUND", (0, 0), (-1, header_rows - 1), colors.HexColor("#F0F2F3")),
+        ("LINEABOVE", (0, 0), (-1, 0), 0.7, colors.black),
+        ("LINEBELOW", (0, header_rows - 1), (-1, header_rows - 1), 0.6, colors.black),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.6, colors.black),
+        ("INNERGRID", (0, header_rows), (-1, -1), 0.25, colors.HexColor("#A7AEB4")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+    ]
+    if groups:
+        style.append(("SPAN", (0, 0), (0, 1)))
+        for index in range(len(groups)):
+            style.append(("SPAN", (index * 3 + 1, 0), (index * 3 + 3, 0)))
+        headers = [["关节", *[cell for group in groups for cell in (group, "", "")]], headers]
+    else:
+        headers = [headers]
+    return Table(
+        [
+            *[
+                [
+                    (_text(cell, size, center=True) if not cell.isascii() and cell != "—" else cell)
+                    for cell in row
+                ]
+                for row in headers
+            ],
+            *[
+                [(_text(cell, size, center=True) if not cell.isascii() else cell) for cell in row]
+                for row in data
+            ],
+        ],
+        colWidths=[WIDTH * w for w in widths],
+        style=style,
+        hAlign="LEFT",
+        repeatRows=header_rows,
+    )
+
+
+def _motion_stats(segment):
+    stats = segment.get("metrics")
+    if not isinstance(stats, dict):
+        return {}
+    if segment.get("legacy"):
+        return stats
+    return {key: stat for key, stat in stats.items() if len(key) <= 256 and _valid_stat(stat)}
+
+
+def _unit_stat(stats, key, unit):
+    stat = stats.get(key, {})
+    return stat if (stat.get("unit") or "") == unit and stat.get("valid") != 0 else {}
+
+
+def _motion_tables(report, segment, stats, axes):
+    fields = ("minimum", "mean", "maximum")
+    imu = [
+        [
+            f"{name} {axis.upper()}",
+            unit or "无量纲",
+            *[_measurement(_unit_stat(stats, f"imu.{metric}.{axis}", unit).get(f)) for f in fields],
+        ]
+        for metric, name, unit, components in (
+            ("angular_velocity", "角速度", "rad/s", "xyz"),
+            ("quaternion", "四元数", "", "wxyz"),
+        )
+        for axis in components
+    ]
+    report.extend(
+        [
+            Spacer(1, 3 * mm),
+            _text("IMU 关键数据", 12, heading=True),
+            _measurement_table(
+                ["指标", "单位", "最小值", "均值", "最大值"], imu, [0.25, 0.15, 0.2, 0.2, 0.2]
+            ),
+            Spacer(1, 3 * mm),
+            _text(f"逐关节统计（{axes} 轴）", 12, heading=True),
+        ]
+    )
+    joints = []
+    for axis in range(axes):
+        values = [
+            _measurement(_unit_stat(stats, f"joint.{axis}.{key}", unit).get(field))
+            for key, _, unit in JOINT_FIELDS
+            for field in fields
+        ]
+        joints.append([f"J{axis:02d}", *values])
+    report.append(
+        _measurement_table(
+            ["", *(["最小", "均值", "最大"] * len(JOINT_FIELDS))],
+            joints,
+            [0.064] + [0.078] * 12,
+            groups=[f"{name}（{unit}）" for _, name, unit in JOINT_FIELDS],
+            size=8,
+        )
+    )
+    if segment.get("legacy"):
+        note = "数值取自归档文字摘要。"
+        if segment.get("truncated"):
+            note += "原摘要已截短。"
+    else:
+        note = f"统计来源  {segment['origin']}。"
+    report.extend(
+        [
+            Spacer(1, 1.5 * mm),
+            _text(
+                note + "横线表示无可核对数值。小数最多显示三位，极小或极大值使用科学计数法。", 8.5
+            ),
+        ]
+    )
+
+
+def _sample_fraction(segment, field):
+    groups = (segment.get(key) for key in ("valid_counts", "sample_counts"))
+    counts = [group.get(field) if isinstance(group, dict) else None for group in groups]
+    return " / ".join(str(c) if type(c) is int and c >= 0 else "—" for c in counts)
+
+
+def _motion_time(value):
+    try:
+        timestamp = datetime.fromisoformat(value)
+        if timestamp.tzinfo is not None:
+            return timestamp.astimezone(TZ).strftime("%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return value or "—"
+
+
+def _motion_comparison(report, motions, rows, running_result):
+    # One entry per actual fragment. Use qualified interval values from the same fragment.
+    sections = [
+        (key, index, segment)
+        for key, segments in motions.items()
+        for index, segment in enumerate(segments, 1)
+    ]
+    if not sections:
+        return
+    report.extend(
+        [PageBreak(), *_section("运控测试实测对照"), _text("记录时长与采样情况", 12, heading=True)]
+    )
+
+    def name(key, index):
+        return RULES[key]["test_name"] + (f" {index}" if len(motions[key]) > 1 else "")
+
+    report.append(
+        _measurement_table(
+            [
+                "动作",
+                "记录起止（北京时间）",
+                "时长（s）",
+                "运动采样\n有效 / 总数",
+                "健康采样\n有效 / 总数",
+                "已记异常",
+                "现场结论",
+            ],
+            [
+                [
+                    name(key, index),
+                    "\n".join(
+                        _motion_time(s["identity"].get(t)) for t in ("started_at", "ended_at")
+                    ),
+                    _measurement(s.get("duration_seconds")),
+                    _sample_fraction(s, "motion"),
+                    _sample_fraction(s, "health"),
+                    _measurement(s.get("exception_count")),
+                    rows[key]["verdict"],
+                ]
+                for key, index, s in sections
+            ],
+            [0.14, 0.21, 0.12, 0.15, 0.15, 0.11, 0.12],
+        )
+    )
+    report.extend([Spacer(1, 2 * mm), _text(f"跑步子项  {running_result}。", 9)])
+    if len(sections) > 8:
+        return
+    tracks, quality = [], []
+    for key, index, segment in sections:
+        label = name(key, index)
+        stats = _motion_stats(segment)
+        for axis in "xyz":
+            values = _unit_stat(stats, f"imu.angular_velocity.{axis}", "rad/s")
+            lo, mean, hi = (values.get(f) for f in ("minimum", "mean", "maximum"))
+            if all(_numeric(v) for v in (lo, mean, hi)) and lo <= mean <= hi:
+                tracks.append((axis.upper(), label, lo, mean, hi))
+        axes = []
+        for axis in "xyz":
+            stat = stats.get(f"imu.angular_velocity.{axis}")
+            if stat and stat.get("unit") == "rad/s":
+                values = (
+                    _num(stat.get("valid")),
+                    _num(stat.get("missing")),
+                    _measurement(stat.get("maximum_valid_gap_seconds")),
+                )
+                axes.append((axis.upper(), values))
+        if len(axes) == 3 and len({values for _, values in axes}) == 1:
+            quality.append([label, "每轴", *axes[0][1]])
+        else:
+            quality.extend([label, axis, *values] for axis, values in axes)
+    if tracks:
+        report.extend(
+            [
+                Spacer(1, 3 * mm),
+                _text("三轴角速度范围（rad/s）", 12, heading=True),
+                _text("线段两端为最小值与最大值，点为均值。各动作使用相同横轴。", 8.5),
+                _interval_plot(sorted(tracks, key=lambda track: track[0])),
+            ]
+        )
+    if quality:
+        report.extend([Spacer(1, 3 * mm), _text("IMU 角速度数据连续性", 12, heading=True)])
+        report.append(
+            _measurement_table(
+                ["动作", "分量", "有效观测", "缺失观测", "最大有效间隔（s）"],
+                quality,
+                [0.22, 0.12, 0.18, 0.18, 0.30],
+            )
+        )
+
+
+def _interval_plot(tracks):
+    height = 42 + 15 * len(tracks)
+    plot = Drawing(WIDTH, height)
+    left, right = 105, 330
+    bound = max(0.001, max(max(abs(low), abs(high)) for _, _, low, _, high in tracks))
+    power = 10 ** math.floor(math.log10(bound))
+    # Round up to a readable scale while keeping all observed extremes inside the plot.
+    bound = next(
+        (power * unit for unit in (1, 2, 5, 10) if bound <= power * unit < float("inf")), bound
+    )
+
+    def x(value):
+        return (left + right) / 2 + (value / bound) * (right - left) / 2
+
+    def label(px, py, value, *, numeric=False, anchor="start"):
+        plot.add(
+            String(
+                px,
+                py,
+                value,
+                fontName="Helvetica" if numeric else report_font(),
+                fontSize=8.5,
+                textAnchor=anchor,
+            )
+        )
+
+    for tick in (-bound, -bound / 2, 0, bound / 2, bound):
+        plot.add(
+            Line(x(tick), 4, x(tick), height - 22, strokeWidth=0.45, strokeColor=colors.lightgrey)
+        )
+        label(x(tick), height - 13, _measurement(tick), numeric=True, anchor="middle")
+    for px, title in zip((397, 448, 499), ("最小值", "均值", "最大值"), strict=True):
+        label(px, height - 13, title, anchor="end")
+    for i, (axis, action, low, mean, high) in enumerate(tracks):
+        y = height - 33 - i * 15
+        label(4, y - 3, axis)
+        label(26, y - 3, action)
+        plot.add(
+            Line(x(low), y, x(high), y, strokeWidth=1.05, strokeColor=colors.HexColor("#354D62"))
+        )
+        for value in (low, high):
+            plot.add(Line(x(value), y - 2, x(value), y + 2, strokeWidth=0.7))
+        plot.add(Circle(x(mean), y, 1.8, fillColor=colors.black, strokeWidth=0))
+        for px, value in zip((397, 448, 499), (low, mean, high), strict=True):
+            label(px, y - 3, _measurement(value), numeric=True, anchor="end")
+    return plot
+
+
+RUNNING = "SYS-010/running"
+
+MOTION_CRITERION_NOTES = {
+    "SYS-010": ("行走和跑步无两小时时长要求；", ""),
+    "SYS-010/walking": ("本动作无两小时时长要求。", ""),
+    "SYS-010/running": ("本动作无两小时时长要求。", ""),
+    "SYS-011": ("，特技无两小时时长要求；", "。"),
+}
+
+
+def _motion_pages(report, key, segments, rows, provenance, axes):
     row = rows.get(key)
     rule = RULES[key]
-    report.extend([PageBreak(), *_section("运控记录 · " + rule["test_name"])])
+    report.extend([PageBreak(), *_section(rule["test_name"] + "实测明细")])
     verdict = row["verdict"] if row else "未测试"
     report.append(_text(f"{key}    现场结论  {verdict}    {provenance(key)}", 11))
-    if key == "SYS-009":
-        report.append(_text("站立记录时长要求 ≥7200 秒。时长与现场性能结论分别记录。"))
-    else:
-        report.append(_text("本项目无两小时时长门槛，动作表现由现场人员评定。"))
     for index, s in enumerate(segments, 1):
+        if index > 1:
+            report.extend([PageBreak(), *_section(rule["test_name"] + "实测明细")])
+        stats = _motion_stats(s)
+        if s.get("legacy"):
+            report.append(
+                _text(f"第 {index} 段    记录时长  {_measurement(s.get('duration_seconds'))} s")
+            )
+            if stats:
+                _motion_tables(report, s, stats, axes)
+            continue
         identity = s["identity"]
         report.extend(
             [
@@ -294,8 +600,8 @@ def _motion_pages(report, key, segments, rows, provenance):
                     8,
                 )
             )
-        stats = s["metrics"] if isinstance(s["metrics"], dict) else {}
-        stats = {k: stat for k, stat in stats.items() if len(k) <= 256 and _valid_stat(stat)}
+        if stats:
+            _motion_tables(report, s, stats, axes)
         available = {
             t["key"]: t
             for t in s["trends"]
@@ -423,7 +729,132 @@ def _motion_pages(report, key, segments, rows, provenance):
         )
 
 
-def render_report(snapshot, rows, motions=None, history=None):
+MOTOR_FIRMWARE = re.compile(
+    r"(can\d+)/(\d+)：型号 (\d+)；FW ([\w.-]+)；HW ([\w.-]+)；协议 ([\w.-]+)。"
+)
+MOTOR_RANGE = re.compile(
+    rf"(KP|KD|POS|SPD|TOR) 实际 ({NUMBER}) ～ ({NUMBER})，期望 ({NUMBER}) ～ ({NUMBER})(?: rad/s| rad| N·m)?"
+)
+
+
+def _motor_firmware(text):
+    readouts, notes = [], []
+    for line in text.splitlines():
+        match = MOTOR_FIRMWARE.fullmatch(line)
+        if match:
+            readouts.append(match.groups())
+        else:
+            notes.append(line)
+    return sorted(readouts, key=lambda row: (int(row[0][3:]), int(row[1]))), notes
+
+
+def _motor_ranges(text):
+    readouts, notes, differences = [], [], []
+    for line in text.splitlines():
+        if not (match := MOTOR_FIRMWARE.match(line)):
+            notes.append(line)
+            continue
+        bus, motor_id, model, *_ = match.groups()
+        address = f"{bus}/{motor_id}"
+        tail = line[match.end() :].strip()
+        if not tail.startswith("回执量程："):
+            notes.append(line)
+            continue
+        ranges = {}
+        for field, low, high, expected_low, expected_high in MOTOR_RANGE.findall(tail):
+            ranges[field] = f"{low} ~ {high}"
+            if (low, high) != (expected_low, expected_high):
+                differences.append(
+                    f"{address}　{field} 实际 {low} ~ {high}，期望 {expected_low} ~ {expected_high}"
+                )
+        timeout = re.search(r"CAN_TIMEOUT (" + NUMBER + r") ms（只读记录，未判定合规）。", tail)
+        readouts.append(
+            [
+                address,
+                model,
+                *(ranges.get(key, "—") for key in ("KP", "KD", "POS", "SPD", "TOR")),
+                timeout[1] if timeout else "—",
+            ]
+        )
+        remaining = MOTOR_RANGE.sub("", tail).removeprefix("回执量程：")
+        if timeout:
+            remaining = remaining.replace(timeout[0], "")
+        remaining = re.sub(r"^[；。\s]*", "", remaining)
+        remaining = remaining.replace("KP/KD/POS/SPD/TOR一致。", "").strip()
+        if remaining:
+            notes.append(address + "　" + remaining)
+    return readouts, [*notes, *differences]
+
+
+def _motor_page(report, key, title, verdict, measured, criterion, remarks=""):
+    # PDF is a readable projection. Avoid unbounded ReportLab layout for very long text.
+    def section(value, label):
+        if len(value) <= 16000 and value.count("\n") <= 300:
+            return value
+        return f"{label}共 {len(value)} 字符，正文省略长文本。请按归档编号下载 17 列 CSV 原件查看全文。"
+
+    criterion = section(criterion, "通过标准")
+    remarks = section(remarks, "备注")
+    if "摘要已截短" in measured:
+        remarks = "历史摘要已截短，缺失部分须补传同次测试原件。\n" + remarks
+    if len(measured) > 16000 or measured.count("\n") > 300:
+        # Keep the motor table for genuine long receipts. Unstructured text stays in the CSV.
+        remarks = (
+            f"实测共 {len(measured)} 字符，正文仅列电机明细。完整文本请下载对应 17 列 CSV 原件。\n"
+            + remarks
+        )
+        details = []
+        for line in measured.splitlines():
+            if re.match(r"^can\d{1,2}/\d{1,3}(?:：| )", line):
+                details.append(line)
+        measured = "\n".join(details) or "长文本详见 CSV 原件。"
+
+    if key == "SYS-003":
+        motors, notes = _motor_firmware(measured)
+        headers = ["总线", "电机 ID", "型号", "固件版本 FW", "硬件版本 HW", "协议版本"]
+        widths = [0.17, 0.15, 0.14, 0.18, 0.18, 0.18]
+    else:
+        motors, notes = _motor_ranges(measured)
+        headers = [
+            "总线 / ID",
+            "型号",
+            "KP",
+            "KD",
+            "POS\nrad",
+            "SPD\nrad/s",
+            "TOR\nN·m",
+            "超时\nms",
+        ]
+        widths = [0.14, 0.08, 0.12, 0.10, 0.15, 0.14, 0.15, 0.12]
+    report.extend(
+        [
+            PageBreak(),
+            *_section(title, f"{key}    现场结论  {verdict}"),
+            _text("测试标准", 11, heading=True),
+            _text(criterion, 9),
+        ]
+    )
+    report.extend([Spacer(1, 3 * mm), _text("回执明细", 11, heading=True)])
+    if motors:
+        report.append(_measurement_table(headers, motors, widths))
+        if key == "SYS-004":
+            report.append(_text("表中列回执实际范围，横线表示缺值。CAN_TIMEOUT 为只读值。", 8.5))
+    if remarks:
+        notes.append("备注 · " + remarks)
+    if notes:
+        report.extend([Spacer(1, 1.5 * mm), _text("\n".join(notes), 8.5)])
+
+
+def render_report(
+    snapshot,
+    rows,
+    motions=None,
+    history=None,
+    *,
+    uploader=None,
+    include_approval=True,
+    running_test_enabled=False,
+):
     stream = BytesIO()
     doc = SimpleDocTemplate(
         stream,
@@ -435,10 +866,13 @@ def render_report(snapshot, rows, motions=None, history=None):
         topMargin=17 * mm,
         bottomMargin=16 * mm,
     )
-    motions, history = motions or {}, history or {}
+    from app.services.deploy_revision import csv_display
+
+    motions, history = dict(motions or {}), history or {}
     rows = {r["row_key"]: r for r in rows}
     robot, sn, model = (snapshot[k] for k in ("robot_id", "serial_number", "model"))
     kind = "模拟数据 simulated" if snapshot["source_kind"] == "simulated" else "实机来源"
+    approval = ARCHIVE_STATUS[snapshot["status"]] if include_approval else None
     origins = {}
     for r in rows.values():
         origins.setdefault(r["source_archive_id"], r)
@@ -450,37 +884,108 @@ def render_report(snapshot, rows, motions=None, history=None):
     def applicable(k):
         return (model, k) not in {("24轴", "SYS-013"), ("28轴", "SYS-011")}
 
+    motion_remainders = {}
+    for key in MOTIONS:
+        if applicable(key) and key in rows and not motions.get(key):
+            legacy, remainder = metrics_from_text(rows[key]["actual_result"] or "")
+            if legacy:
+                motions[key] = legacy
+                motion_remainders[key] = remainder
+
+    running = rows.get(RUNNING, {})
+    running_deferred = (
+        not running_test_enabled
+        and running.get("verdict", "未测试") == "未测试"
+        and not motions.get(RUNNING)
+        and not (running.get("started_at") or running.get("ended_at"))
+    )
+
+    motion_parent = rows.get("SYS-010", {})
+    walking = rows.get("SYS-010/walking", {})
+    parent_passes_current_scope = (
+        motion_parent.get("verdict") == "待复核"
+        and (running_deferred or running.get("verdict") == "不适用")
+        and walking.get("verdict") == "通过"
+        and motion_parent.get("source_archive_id") == walking.get("source_archive_id")
+        and "按已测子项提交，组合项保留待复核。" in (motion_parent.get("notes") or "")
+    )
+
     def result(k):
+        if k == "SYS-010" and parent_passes_current_scope:
+            return "通过"
+        if k == RUNNING and running_deferred:
+            return "不适用"
         return rows[k]["verdict"] if k in rows else ("未测试" if applicable(k) else "不适用")
 
     def measured(k):
         r = rows.get(k)
+        if k == RUNNING and running_deferred:
+            if r and r["actual_result"]:
+                return "跑步测试暂未启用。原归档备注：" + r["actual_result"]
+            return "跑步测试暂未启用。"
+        if k in motions:
+            summary = "记录时长、采样和逐关节统计见运控实测明细。"
+            remainder = motion_remainders.get(k)
+            if k in motion_remainders:
+                return "\n".join(filter(None, (summary, remainder)))
+            # Structured segments carry the measurements. Keep any separately written observations.
+            text = (r.get("actual_result") or "") if r else ""
+            legacy, remainder = metrics_from_text(text)
+            return "\n".join(filter(None, (summary, remainder if legacy else text)))
+        if k == "SYS-010":
+            text = (r.get("actual_result") or "") if r else ""
+            if result(RUNNING) == "不适用":
+                text = text.replace("跑步 未测试", "跑步 不适用", 1)
+            if parent_passes_current_scope:
+                text = "按本阶段检验范围汇总：行走通过，跑步不适用。原归档父项为待复核。\n" + text
+            if motions.get("SYS-010/walking"):
+                # The parent row may embed the same legacy measurements as the child row.
+                source = text.replace("父项记录：行走：第", "父项记录见行走明细。\n第", 1)
+                details, remainder = metrics_from_text(source)
+                if details:
+                    return remainder
+            if text:
+                return text
         return (r["actual_result"] or "未提供") if r else "无上传记录"
 
     def standard(k):
-        return rows[k]["criterion"] if k in rows and rows[k]["criterion"] else RULES[k]["criterion"]
+        if k == RUNNING and running_deferred:
+            return "本阶段跑步测试暂未启用，当前检验范围不含该子项。"
+        value = (
+            rows[k]["criterion"] if k in rows and rows[k]["criterion"] else RULES[k]["criterion"]
+        )
+        if k in MOTION_CRITERION_NOTES:
+            old, new = MOTION_CRITERION_NOTES[k]
+            value = value.replace(old, new, 1).lstrip()
+        return value
 
     def label(k):
+        if k == "SYS-006" and k in rows and rows[k].get("test_name"):
+            return display_zero(rows[k]["test_name"])
         return RULES[k]["test_name"]
 
     project_keys = [k for k in RULES if "/" not in k]
     applicable_projects = [k for k in project_keys if applicable(k)]
-    required = [k for k in RULES if applicable(k)]
+    required = [k for k in RULES if applicable(k) and (k != RUNNING or result(k) != "不适用")]
     counts = Counter(result(k) for k in required)
     overall = (
         "有不通过项"
         if counts["不通过"]
         else "有中断项"
         if counts["中断"]
+        else "待补测或复核"
+        if counts["未测试"] and counts["待复核"]
+        else "待补测"
+        if counts["未测试"]
         else "全部通过"
         if counts["通过"] == len(required)
-        else "待补测或复核"
+        else "待复核"
     )
     conflicts = [
         parent
         for parent in ("SYS-001", "SYS-010")
         if result(parent) == "通过"
-        and any(result(k) != "通过" for k in RULES if k.startswith(parent + "/"))
+        and any(result(k) != "通过" for k in required if k.startswith(parent + "/"))
     ]
     board = [k for k in RULES if k.startswith("SYS-001/")]
     headline = f"适用项目 {len(applicable_projects)} 项　基础自检 {sum(result(k) == '通过' for k in board)}/17 通过"
@@ -492,7 +997,14 @@ def render_report(snapshot, rows, motions=None, history=None):
             f"机器人  {robot}　　机型  RP1 · {model}　　编制依据日期  {_time(snapshot['submitted_at'])[:10]}",
             11,
         ),
-        _text(f"样品 SN  {sn}　　{kind}　　归档审批  {ARCHIVE_STATUS[snapshot['status']]}", 10),
+        _text(f"样品 SN  {sn}　　{kind}" + (f"　　归档审批  {approval}" if approval else ""), 10),
+        _text("roboparty_deploy 提交号　" + csv_display(rows.values(), snapshot.get("id")), 10),
+        _text(
+            f"报告上传人  {uploader or '未知'}　　工位  {snapshot.get('source_id') or '未知'}　　"
+            f"上传时间  {_time(snapshot['submitted_at'])}（北京时间）",
+            9.4,
+        ),
+        _text(f"快照 V{snapshot.get('revision') or '—'}　{snapshot.get('id') or '—'}", 8.5),
         Spacer(1, 5 * mm),
     ]
     conclusion = Table(
@@ -507,6 +1019,18 @@ def render_report(snapshot, rows, motions=None, history=None):
         ],
     )
     report.extend([conclusion, Spacer(1, 4 * mm), _text("逐项测试结果", 15, heading=True)])
+    project_counts = Counter(result(k) for k in applicable_projects)
+    report.append(
+        _text(
+            "按整机项目统计　"
+            + "　".join(
+                f"{state} {project_counts[state]} 项"
+                for state in ("通过", "待复核", "不通过", "中断", "未测试")
+                if project_counts[state] or state == "通过"
+            ),
+            10,
+        )
+    )
     cover = []
     for k in project_keys:
         for sub in ("SYS-010/walking", "SYS-010/running") if k == "SYS-010" else (k,):
@@ -520,7 +1044,7 @@ def render_report(snapshot, rows, motions=None, history=None):
         [
             Spacer(1, 3 * mm),
             _text(
-                "行走与跑步分别记录，合计为 SYS-010 一项。24轴适用 UFO，28轴适用灵巧手。未测试与缺项保留，审批状态单独列示。",
+                "行走与跑步分别记录，合计为 SYS-010 一项。24轴适用 UFO，28轴适用灵巧手。未测试与缺项保留。",
                 8.5,
             ),
         ]
@@ -535,7 +1059,7 @@ def render_report(snapshot, rows, motions=None, history=None):
             )
         )
     for i, (topic, ids) in enumerate(BOARD_GROUPS, 1):
-        report.extend([PageBreak(), *_section(f"基础自检明细（{i}/3）", topic)])
+        report.extend([PageBreak(), *_section(f"基础自检明细（{i}/{len(BOARD_GROUPS)}）", topic)])
         board_rows = []
         for sid in ids:
             k = "SYS-001/" + sid
@@ -546,11 +1070,20 @@ def render_report(snapshot, rows, motions=None, history=None):
             board_rows.append(
                 [
                     sid + "\n" + label(k) + "\n" + result(k),
-                    measured(k) + "\n" + provenance(k),
+                    measured(k) + ("\n" + provenance(k) if len(origins) > 1 else ""),
                     earlier,
                     standard(k),
                 ]
             )
+        if not any("SYS-001/" + sid in history for sid in ids):
+            report.append(
+                _table(
+                    ["项目 / 现场结论", "本次实测", "测试标准"],
+                    [[item[0], item[1], item[3]] for item in board_rows],
+                    [0.20, 0.46, 0.34],
+                )
+            )
+            continue
         report.append(
             _table(
                 ["项目 / 现场结论", "本次实测", "历史上传对照", "测试标准"],
@@ -566,71 +1099,44 @@ def render_report(snapshot, rows, motions=None, history=None):
         data = [
             [
                 k + "\n" + label(k) + "\n" + result(k),
-                measured(k) + "\n" + provenance(k),
+                measured(k) + ("\n" + provenance(k) if len(origins) > 1 else ""),
                 standard(k),
             ]
             for k in keys
+            if k not in {"SYS-003", "SYS-004"}
         ]
         report.append(
             _table(["项目 / 现场结论", "实际测试结果", "测试标准"], data, [0.22, 0.47, 0.31])
         )
-    unavailable = [label(k) for k in MOTIONS if applicable(k) and not motions.get(k)]
-    if unavailable:
-        report.extend(
-            [
-                Spacer(1, 3 * mm),
-                _text(
-                    "、".join(unavailable)
-                    + "：本行没有可核对的采集片段，记录时长、指标统计和趋势均未知。"
-                ),
-            ]
-        )
-    for k in MOTIONS:
-        if applicable(k) and motions.get(k):
-            _motion_pages(report, k, motions[k], rows, provenance)
-    report.extend(
-        [
-            PageBreak(),
-            *_section(
-                "报告来源与上传记录",
-                f"当前快照  {snapshot['id']}  ·  {ARCHIVE_STATUS[snapshot['status']]}",
-            ),
-        ]
-    )
-    for aid, r in origins.items():
-        report.extend(
-            [
-                _text(f"{tags[aid]}　{aid}", 11, heading=True),
-                _text(
-                    f"上传人  {r['submitter_name']}　　工位  {r['station']}　　上传时间  {_time(r['submitted_at'])}（北京时间）"
-                ),
-                Spacer(1, 2 * mm),
-            ]
-        )
-    data = []
-    for k in RULES:
-        if k not in rows:
-            continue
-        r = rows[k]
-        original = r["cells"]
-        data.append(
-            [
-                k + "\n" + provenance(k),
-                r["record_id"] + "\n" + (r["operator"] or "测试人员未填写"),
-                (original[10] or "—") + "\n" + (original[11] or "—"),
-                r["notes"] or "—",
-            ]
-        )
-    if data:
-        report.append(
-            _table(
-                ["项目 / 来源", "原始记录编号 / 测试人员", "测试起止", "原始备注"],
-                data,
-                [0.19, 0.32, 0.21, 0.28],
-                size=8,
-                pad=3,
+        for motor in ("SYS-003", "SYS-004"):
+            if motor in keys:
+                _motor_page(
+                    report,
+                    motor,
+                    label(motor),
+                    result(motor),
+                    measured(motor),
+                    (rows.get(motor) or {}).get("criterion") or "未记录",
+                    (rows.get(motor) or {}).get("notes") or "",
+                )
+    all_motion = {
+        key: motions[key] for key in MOTIONS if applicable(key) and motions.get(key) and key in rows
+    }
+    _motion_comparison(report, all_motion, rows, result(RUNNING))
+    axes = 28 if model == "28轴" else 24
+    for key, segments in all_motion.items():
+        _motion_pages(report, key, segments, rows, provenance, axes)
+    if len(origins) > 1:
+        report.extend([Spacer(1, 3 * mm), _text("合并结果的归档版本", 10, heading=True)])
+        for aid, row in origins.items():
+            report.append(
+                _text(f"{tags[aid]}　{aid}　工位 {row['station']}　{_time(row['submitted_at'])}", 8)
             )
-        )
+
+    if history.get("specials"):
+        from app.services.special_pdf import append_pages
+
+        append_pages(report, history["specials"])
 
     def page(canvas, page_doc):
         w, h = A4
