@@ -3,12 +3,12 @@
 import json
 
 from app.core.errors import AppError
-from app.services import frozen_wireless, motor_receipts
+from app.services import board_versions, frozen_wireless, motor_receipts
 from app.services import ledger_backup as backup
 from app.services.business_db import digest, many, one, query
 from app.services.report_trace import manifest_checked
 
-PUBLIC = ("wireless", "wireless_links", "wireless_digest", "motor_checks")
+PUBLIC = ("wireless", "wireless_links", "wireless_digest", "motor_checks", "board_versions")
 
 
 def public(facts):
@@ -104,11 +104,24 @@ def previous(conn, cid, robot, cutoff, sn, model):
 
 
 def collect(
-    conn, cycle, model, robot, events, states, rows, snaps, body, cutoff, *, simulated=False
+    conn,
+    cycle,
+    model,
+    robot,
+    events,
+    states,
+    rows,
+    snaps,
+    body,
+    cutoff,
+    *,
+    simulated=False,
+    verified=None,
 ):
     sn, cid = cycle["sn"], cycle["cycle_id"]
     docs = []
     documents = []
+    error = ("ledger_backup_invalid", "备份原件与台账不一致，请核对来源并同步")
     try:
         for snap in snaps:
             m = manifest_checked({"cycle_id": cid}, snap)
@@ -122,16 +135,23 @@ def collect(
             for f in m["files"]:
                 if f["kind"] != "facts":
                     continue
-                doc = json.loads(backup.content(cid, f))
-                if doc["sn"] != sn or doc["cycle_id"] != cid:
-                    raise ValueError("原件范围不一致")
-                tables = backup.verified_tables(conn, doc, m, sn, cid)
+                # A digest alone is insufficient. Only reuse the very same checked manifest.
+                cached = verified.get((snap["fingerprint"], f["sha256"])) if verified else None
+                if cached is not None:
+                    doc, tables = cached
+                else:
+                    doc = json.loads(backup.content(cid, f))
+                    if doc["sn"] != sn or doc["cycle_id"] != cid:
+                        raise ValueError("原件范围不一致")
+                    tables = backup.verified_tables(conn, doc, m, sn, cid)
                 documents.append(doc)
                 docs.append((tables, m))
         if model == "28轴" and not simulated and states.get("SYS-013", {}).get("verdict") == "通过":
             from app.services import hand_charts
 
+            error = ("hand_retest", "SYS-013 灵巧手原件与本次记录不一致，请核对左右手")
             hand_charts.verify_submission(rows, sn, cid, robot, [t for t, _ in docs], body)
+        error = ("wireless_digest", "SYS-014/015 无线记录校验失败，请核对同次原件")
         facts = frozen_wireless.resolve(
             sn,
             robot,
@@ -146,12 +166,16 @@ def collect(
         if "backup_fingerprint" in body and not simulated:
             from app.services import reimage
 
+            error = ("ledger_reimage_required", "请核对镜像升级后的 SYS-001/004 原件")
             change = reimage.enforce(cycle, robot, states, events, documents, cutoff)
             if change:
                 facts["image_upgrade"] = change
+        error = ("ledger_motor_incomplete", "SYS-003/004 电机回执不匹配，请核对同次只读检查原件")
         texts, checks, originals = motor_receipts.inspect_motors(
             sn, cid, model, robot, events, states, rows, docs, cutoff
         )
+        if "backup_fingerprint" in body:
+            facts["board_versions"] = board_versions.observations(rows)
         return dict(facts, motor_texts=texts, motor_checks=checks, motor_originals=originals)
     except (
         ValueError,
@@ -162,9 +186,7 @@ def collect(
         OverflowError,
         RecursionError,
     ):
-        raise AppError(
-            "ledger_original_invalid", "备份身份、测量批次或电机回执校验不符，请核对原件", 409
-        ) from None
+        raise AppError(*error, 409) from None
 
 
 def projected(rows, facts):

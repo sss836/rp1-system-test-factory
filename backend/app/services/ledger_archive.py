@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import unicodedata
+from dataclasses import dataclass
 from uuid import UUID
 
 from app.config import settings
@@ -116,7 +117,7 @@ def check_board(tables, batch, rows, robot, source):
     return False
 
 
-def verified_snapshots(conn, cycle, body, identity, model, rows):
+def verified_snapshots(conn, cycle, body, identity, model, rows, *, cache=None):
     cid, sn = cycle["cycle_id"], cycle["sn"]
     pin = one(
         conn,
@@ -163,6 +164,8 @@ def verified_snapshots(conn, cycle, body, identity, model, rows):
                 if (doc["cycle_id"], doc["sn"]) != (cid, sn):
                     raise ValueError
                 tables = backup.verified_tables(conn, doc, m, sn, cid)
+                if cache is not None:
+                    cache[fp, f["sha256"]] = (doc, tables)
                 for fact in doc["rows"]:
                     key = fact.get("row_key")
                     if isinstance(key, str) and fact.get("verdict") == rows.get(key, {}).get(
@@ -371,7 +374,7 @@ def export(sn, model, station, body, states, rows, events, fingerprints, simulat
     return raw, json_value(trace).encode()
 
 
-def check_archive_scope(conn, sn, model, events, rows, robot, source):
+def check_archive_scope(conn, sn, model, events, rows, robot, source, *, preview=False):
     """Apply the same robot, test mode, plan and existing archive checks before fixing a model."""
     simulated = source == "simulated"
     if (
@@ -384,9 +387,11 @@ def check_archive_scope(conn, sn, model, events, rows, robot, source):
         or robot_ledger.simulated(events) != simulated
     ):
         raise AppError("ledger_identity_stale", "所选台账和实测原件来自不同机器人或来源", 409)
-    lock(conn, "unit-bindings")
-    lock(conn, "sn:" + sn)
-    plan = one(conn, "SELECT model FROM mfg_plan_sns WHERE sn=:sn FOR SHARE", sn=sn)
+    if not preview:
+        lock(conn, "unit-bindings")
+        lock(conn, "sn:" + sn)
+    scope = "SELECT model FROM mfg_plan_sns WHERE sn=:sn"
+    plan = one(conn, scope if preview else scope + " FOR SHARE", sn=sn)
     if (plan and plan["model"] != model) or one(
         conn,
         """SELECT id FROM mfg_result_archives
@@ -399,13 +404,42 @@ def check_archive_scope(conn, sn, model, events, rows, robot, source):
     return simulated
 
 
-def create(conn, cycle, body, model, states, events, user, station, version, origin, generated):
+@dataclass(frozen=True)
+class ArchivePlan:
+    upload: FactoryRobotUpload
+    csv: bytes
+    trace: bytes
+    trace_sha: str
+    pins: list
+    facts: dict
+
+    def fingerprint(self, actor, cid):
+        # The trace covers the user-entered fields, evidence set, CSV and public facts.
+        return digest(
+            core.canonical(
+                [
+                    "ledger-plan-v1",
+                    str(actor),
+                    cid,
+                    self.trace_sha,
+                    self.upload.sha256,
+                    digest(json_value(self.facts).encode()),
+                ]
+            )
+        )
+
+
+def prepare(conn, cycle, body, model, states, events, station, *, preview):
+    """Build and validate a complete immutable archive candidate without publishing it."""
     sn = cycle["sn"]
     identity = check_identity(conn, sn, body["identity_digest"])
     visible = core.effective_for_report(states)
     rows = checked_rows(visible, events, sn, model)
-    robot, source, pins, edits = verified_snapshots(conn, cycle, body, identity, model, rows)
-    simulated = check_archive_scope(conn, sn, model, events, rows, robot, source)
+    cache = {}
+    robot, source, pins, edits = verified_snapshots(
+        conn, cycle, body, identity, model, rows, cache=cache
+    )
+    simulated = check_archive_scope(conn, sn, model, events, rows, robot, source, preview=preview)
     from app.services import motor_receipts, report_freeze
 
     snapshots = [s for s in backup.inventory(conn, cycle["cycle_id"]) if s["fingerprint"] in pins]
@@ -421,6 +455,7 @@ def create(conn, cycle, body, model, states, events, user, station, version, ori
         body,
         one(conn, "SELECT clock_timestamp() AS t")["t"],
         simulated=simulated,
+        verified=cache,
     )
     motor_receipts.check_retests(events, states, motor_checks=facts["motor_checks"])
     motor_receipts.enforce(facts["motor_checks"], visible)
@@ -453,6 +488,12 @@ def create(conn, cycle, body, model, states, events, user, station, version, ori
             "invalid_archive_identity", "请核对机器人、工位编号与原件大小", 422
         ) from None
     sha = validate_trace(trace, raw)
+    return ArchivePlan(p, raw, trace, sha, pins, facts)
+
+
+def commit(conn, sn, body, plan, user, version, origin, generated):
+    """Only call from the idempotent submission transaction, with the SN locks held."""
+    p, raw, trace, sha = plan.upload, plan.csv, plan.trace, plan.trace_sha
     result = results.accept_result(
         conn, p, raw, user["id"], version, origin=origin, generated=generated
     )
@@ -480,4 +521,4 @@ def create(conn, cycle, body, model, states, events, user, station, version, ori
     from app.services.production import recompute
 
     recompute(conn, sn)
-    return a, pins, facts
+    return a, plan.pins, plan.facts

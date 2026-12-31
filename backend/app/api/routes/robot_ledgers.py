@@ -95,6 +95,7 @@ class UnifiedSubmission(BaseModel):
     basis_digest: Hex64
     event_count: int = Field(ge=1, le=100000)
     selection_digest: Hex64 | None = None
+    plan_digest: Hex64 | None = None
     catalog_digest: Hex64
     identity_digest: Hex64
     backup_fingerprint: Hex64
@@ -234,6 +235,7 @@ def read(
             block_batch_contract=1,
             review_contract=1,
             unified_submission_contract=1,
+            submission_preflight_contract=1,
             wireless_report_contract=1,
         )
         if not summaries and not after and not cycle:
@@ -408,6 +410,32 @@ def decide_ledger(
         )
 
 
+def submission_payload(body):
+    optional = {"wireless_records", "wireless_digest", "hand_digest", "plan_digest"}
+    return body.model_dump(exclude=optional - body.model_fields_set)
+
+
+@router.post("/{sn}/cycles/{n}/submission-preflight")
+def submission_preflight(
+    sn: str,
+    n: Annotated[int, Path(ge=1, le=9999)],
+    body: UnifiedSubmission,
+    request: Request,
+    user: Operator,
+):
+    robot_ledger.valid_sn(sn)
+    cid = robot_ledger.core.cycle_id_for(sn, n)
+    origin = UploadOrigin(request, body.station_id)
+    station = origin.station or origin.installation or "MFG-" + user["id"][:12]
+    version = request.headers.get("X-RP1-Client-Version")
+    with request.app.state.engine.begin() as conn:
+        conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        software.check_minimum(conn, version)
+        return ok(
+            robot_ledger.preflight(conn, sn, cid, submission_payload(body), user, station, version)
+        )
+
+
 @router.post("/{sn}/cycles/{n}/unified-submissions", status_code=201)
 def unified_submission(
     sn: str,
@@ -422,9 +450,7 @@ def unified_submission(
     origin = UploadOrigin(request, body.station_id)
     station = origin.station or origin.installation or "MFG-" + user["id"][:12]
     version = request.headers.get("X-RP1-Client-Version")
-    payload = body.model_dump(
-        exclude={"wireless_records", "wireless_digest", "hand_digest"} - body.model_fields_set
-    )
+    payload = submission_payload(body)
     with request.app.state.engine.begin() as conn:
         from app.services.archive_files import publish_generated
 

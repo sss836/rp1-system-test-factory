@@ -145,13 +145,14 @@ def register(conn, sn, record, user):
     return current(conn, sn)
 
 
-def enforce(conn, sn, model, body, states, events, cid):
+def enforce(conn, sn, model, body, states, events, cid, *, preview=False):
     from app.services import dexhand_proof as proof
     from app.services import ledger_core, report_details
 
     if model != "28轴":
         return {}
-    lock(conn, "hand-policy")
+    if not preview:
+        lock(conn, "hand-policy")
     policy = current(conn, sn)
     if body.get("hand_digest") != policy.get("digest"):
         raise AppError("ledger_basis_stale", "灵巧手安装或版本策略已变，请同步并重新确认", 409)

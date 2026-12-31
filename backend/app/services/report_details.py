@@ -42,7 +42,7 @@ def time_of(raw):
     return d.strftime("%Y-%m-%d %H:%M:%S") if d else "—"
 
 
-def observation(code, text):
+def observation(code, text, versions=None):
     def field(p):
         return match(text, p)
 
@@ -75,6 +75,16 @@ def observation(code, text):
             + ("，已检测到物理链路" if "已检测到物理链路" in text else "")
         )
     if code == "RP005":
+        if versions and versions.get("bms_service"):
+            return (
+                "BMS 服务版本 "
+                + versions["bms_service"]
+                + "，基础包 "
+                + field(r"roboparty-base：(" + VERSION + ")")
+                + "，已读取 "
+                + field(r"已读取 (\d+) 个相关软件包")
+                + " 个包"
+            )
         return (
             "读取 "
             + field(r"已读取 (\d+) 个相关软件包")
@@ -142,6 +152,14 @@ def observation(code, text):
             + " 条数据"
         )
     if code == "RP022":
+        if versions and versions.get("battery_firmware"):
+            return (
+                "电池固件版本 "
+                + versions["battery_firmware"]
+                + "，硬件 "
+                + field(r"硬件版本：((?:0[xX])?[\da-fA-F.]{1,12})")
+                + ("，未提供允许版本清单" if "允许版本清单未提供" in text else "")
+            )
         return (
             "固件 "
             + field(r"固件版本：((?:0x)?[\da-fA-F.]{1,12})")
@@ -218,7 +236,7 @@ def rows_at_submission(events, cid, frozen=None):
     return states, rows
 
 
-def basic_details(states, rows):
+def basic_details(states, rows, versions=None):
     from app.services.result_csv import CATALOG
 
     items = []
@@ -239,7 +257,7 @@ def basic_details(states, rows):
                 code,
                 item["test_name"],
                 status,
-                observation(code, text),
+                observation(code, text, versions),
                 RULES.get(code, "按工位规则核对"),
                 time_of(stamp),
             )
@@ -401,7 +419,14 @@ def on_record(ctx, events, snaps):
     def raw(k):
         return rows.get(k, {}).get("actual_result", "")
 
-    ctx["basic"] = basic_details(states, rows)
+    versions = ctx.get("measurements", {}).get("board_versions")
+    if versions is not None:
+        from app.core.errors import AppError
+        from app.services.board_versions import observations
+
+        if versions != observations(rows):
+            raise AppError("report_facts_invalid", "自检版本与冻结来源不一致", 409)
+    ctx["basic"] = basic_details(states, rows, versions)
     robots = {
         r.get("robot_id")
         for r in rows.values()

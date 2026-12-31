@@ -735,13 +735,40 @@ def receipt(conn, submission_id):
 
 def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=None, generated=None):
     """Freeze the effective results the client saw, then queue report rendering and Feishu."""
+    return _submission(
+        conn,
+        sn,
+        cycle_id,
+        body,
+        user,
+        station,
+        version,
+        origin=origin,
+        generated=generated,
+        preview=False,
+    )
+
+
+def preflight(conn, sn, cycle_id, body, user, station, version):
+    """No write scope, no idempotency row and no outbox. Never a commit capability."""
+    if "backup_fingerprint" not in body:
+        raise AppError("ledger_unified_required", "预检需要已同步的原件", 409)
+    return _submission(
+        conn, sn, cycle_id, body, user, station, version, origin=None, generated=None, preview=True
+    )
+
+
+def _submission(conn, sn, cycle_id, body, user, station, version, *, origin, generated, preview):
     valid_sn(sn)
-    lock(conn, "ledger:" + sn)
-    cycle = cycle_row(conn, cycle_id, for_update=True)
+    if not preview:
+        lock(conn, "ledger:" + sn)
+    cycle = cycle_row(conn, cycle_id, for_update=not preview)
     if cycle is None or cycle["sn"] != sn:
         raise AppError("not_found", "测试轮次不存在", 404)
     if cycle["state"] == "CLOSED":
         raise AppError("ledger_cycle_closed", "该测试轮次已关闭", 409)
+    body = dict(body)
+    expected_plan = body.pop("plan_digest", None)
     unified = "backup_fingerprint" in body
     if not unified:
         from app.services.results import guard_legacy_submission
@@ -753,7 +780,7 @@ def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=Non
             raise AppError(
                 "ledger_unified_required", "请用支持原件核对的上位机统一提交整机报告", 409
             )
-    elif generated is None:
+    elif not preview and generated is None:
         raise ValueError("统一提交需要事务内归档")
     from app.services import frozen_wireless, report_freeze
 
@@ -815,12 +842,14 @@ def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=Non
     from app.services import motor_receipts
 
     # Unified submissions check the same graph with verified original receipts
-    # inside ledger_archive.create, before any archive or queue entry is created.
+    # inside ledger_archive.prepare, before any archive or queue entry is created.
     if not unified:
         motor_receipts.check_retests(events, states)
     from app.services import hand_policy
 
-    approved_hands = hand_policy.enforce(conn, sn, model, body, states, events, cycle_id)
+    approved_hands = hand_policy.enforce(
+        conn, sn, model, body, states, events, cycle_id, preview=preview
+    )
     linked = None
     pins = None
     if unified:
@@ -845,9 +874,37 @@ def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=Non
                 raise AppError(
                     "ledger_submission_conflict", "同一依据已经由其他信息提交，请核对历史报告", 409
                 )
+            if preview:
+                return dict(
+                    state="SUBMITTED",
+                    cycle_id=cycle_id,
+                    report_id=receipt(conn, same["id"])["report_id"],
+                )
             return receipt(conn, same["id"]) | {"report_reused": True}
-        linked, pins, facts = ledger_archive.create(
-            conn, cycle, body, model, states, events, user, station, version, origin, generated
+        plan = ledger_archive.prepare(
+            conn, cycle, body, model, states, events, station, preview=preview
+        )
+        stamp = plan.fingerprint(user["id"], cycle_id)
+        if expected_plan is not None and expected_plan != stamp:
+            raise AppError("ledger_basis_stale", "预检后证据或提交内容已变，请重新核对", 409)
+        if preview:
+            return dict(
+                state="READY",
+                cycle_id=cycle_id,
+                plan_digest=stamp,
+                basis_digest=body["basis_digest"],
+                backup_fingerprint=body["backup_fingerprint"],
+                event_count=len(events),
+                model=model,
+                selection_digest=core.selection_digest(states),
+                snapshots=len(plan.pins),
+                board_versions=plan.facts["board_versions"],
+                motor_checks={k: v["complete"] for k, v in plan.facts["motor_checks"].items()},
+                wireless={k: v.get("verdict") for k, v in plan.facts["wireless_links"].items()},
+                overall=core.report_lines(catalog, states)[1],
+            )
+        linked, pins, facts = ledger_archive.commit(
+            conn, sn, body, plan, user, version, origin, generated
         )
     elif body.get("archive_id"):
         linked = one(

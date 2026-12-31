@@ -50,6 +50,14 @@ def inspect(conn, rid):
         supplied,
         cutoff,
     )
+    # A report-only revision must carry the same frozen version fields as its source.
+    # Do not introduce new keys into the fingerprint of a legacy replay.
+    if old and "board_versions" in old:
+        from app.services.board_versions import observations
+
+        if observations(rows) != old["board_versions"]:
+            raise AppError("report_facts_invalid", "原报告自检版本与冻结依据不符", 409)
+        facts["board_versions"] = old["board_versions"]
     pins = [s["fingerprint"] for s in snaps]
     blocked = [
         v["reason"]

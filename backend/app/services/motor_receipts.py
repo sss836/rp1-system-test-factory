@@ -253,6 +253,21 @@ def audit_rows(result, dof, profile):
     )
 
 
+def firmware_measurement(text):
+    """The native desktop appends a previous flash log to the checked SYS-003 row."""
+    current, marker, tail = text.partition("\n固件维护：")
+    if not marker:
+        return text, None
+    history = re.fullmatch(
+        r"(?:刷写流程回执已返回|已保存刷写前快照|刷写未执行|刷写结果待核对|结果待核对)"
+        r" · 保存时间 ([0-9T:+.Z-]+)。",
+        tail.partition("\n")[0],
+    )
+    if not history or marker in tail or "更新后请重新读取整机固件" in current or CUT in text:
+        raise ValueError("固件维护与读取记录无法区分")
+    return current, instant(history[1])
+
+
 def receipt_files(documents, cid, sn, robot, dof, cutoff, texts):
     seen = set()
     for tables, m in documents:
@@ -355,19 +370,20 @@ def recover(code, entry, receipts, documents, dof):
     """Require the same hardware instant and frozen row, not just an address or prefix."""
     row = entry["row"]
     text = row.get("actual_result", "")
-    prefix = text.removesuffix(CUT)
+    measurement = firmware_measurement(text)[0] if code == "SYS-003" else text
+    prefix = measurement.removesuffix(CUT)
     matches = {}
     for firmware, meta, body in receipts:
         result = body["result"]
         if firmware:
-            if code != "SYS-003" or "保存时间 " + meta["created_at"] + "。" not in text:
+            if code != "SYS-003" or "保存时间 " + meta["created_at"] + "。" not in measurement:
                 continue
             values = firmware_readings(result, dof)
-            if not all(addr + "：" + value in text for addr, value in values.items()):
+            if not all(addr + "：" + value in measurement for addr, value in values.items()):
                 raise ValueError("固件读数冲突")
             generated = text
         else:
-            if "观察时间：" + result["observed_at"] + "。" not in text:
+            if "观察时间：" + result["observed_at"] + "。" not in measurement:
                 continue
             if (
                 code == "SYS-004"
@@ -757,6 +773,9 @@ def inspect_motors(sn, cid, model, robot, events, states, rows, documents, cutof
     lookup = {e["event_id"]: e for e in events}
     checks = {}
     texts = {k: rows.get(k, {}).get("actual_result", "") for k in ("SYS-003", "SYS-004")}
+    # Restrict matching to the actual read. Keep the signed event and source history
+    # intact for restore_entry, record_id and the operator review comparison.
+    texts["SYS-003"], maintenance_at = firmware_measurement(texts["SYS-003"])
     originals = {}
     receipts = (
         list(receipt_files(documents, cid, sn, robot, dof, cutoff, texts))
@@ -786,6 +805,20 @@ def inspect_motors(sn, cid, model, robot, events, states, rows, documents, cutof
         full, body, meta = recover(code, restore_entry(entry, documents), receipts, documents, dof)
         if len(full.encode()) > MAX_MOTOR_SUMMARY_BYTES:
             raise AppError("ledger_motor_size", code + " 单项电机摘要超过 2 MiB", 422)
+        if code == "SYS-003" and maintenance_at is not None:
+            full, history = firmware_measurement(full)
+            # A log cannot establish a pass or hide a later write. Require a matching
+            # read-only original, also for legacy summary-only firmware rows.
+            if not body or history != maintenance_at or full != raw:
+                raise AppError(
+                    "ledger_motor_incomplete", "SYS-003 缺少维护后同次读取原件，请核对并同步", 409
+                )
+            standalone = meta["name"].startswith("motor-firmware-")
+            read_at = meta["created_at"] if standalone else body["result"]["observed_at"]
+            if not maintenance_at < instant(read_at) <= cutoff:
+                raise AppError(
+                    "ledger_motor_incomplete", "SYS-003 维护后尚未确认新的只读检查，请复查", 409
+                )
         data = motor_details(
             full if code == "SYS-003" else "", full if code == "SYS-004" else "", []
         )
