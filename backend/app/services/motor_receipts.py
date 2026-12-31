@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import re
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.core.errors import AppError
 from app.core.record_limits import MAX_MOTOR_SUMMARY_BYTES
@@ -518,7 +518,7 @@ def _completed_review(head, events, documents, body, sha, cutoff):
     return None
 
 
-def _same_receipt_review(head, events, documents, body, sha, cutoff):
+def _same_receipt_review(head, events, documents, body, sha, cutoff, *, firmware_saved_at=None):
     """A pending measurement and its direct, audited edit use one physical receipt."""
     from app.services.ledger_core import actual_time
 
@@ -532,7 +532,20 @@ def _same_receipt_review(head, events, documents, body, sha, cutoff):
     ):
         return None
     key = head["row_key"]
-    stamp = instant(body["result"]["observed_at"])
+    result = body["result"]
+    observed = result.get("observed_at")
+    if observed is None:
+        # The standalone firmware reader stamps the original at attachment save.
+        # Never infer the measurement time from the edit or the upload.
+        if (
+            key != "SYS-003"
+            or result.get("state") != "completed"
+            or not firmware_saved_at
+            or body.get("request", {}).get("operation") != "check"
+        ):
+            return None
+        observed = firmware_saved_at
+    stamp = instant(observed)
     entries = []
     for event, verdict in ((pending, "待复核"), (head, "通过")):
         entry = (event.get("summary") or {}).get("entry") or {}
@@ -563,6 +576,7 @@ def _same_receipt_review(head, events, documents, body, sha, cutoff):
     if (
         not text
         or CUT in text
+        or (result.get("observed_at") is None and f"保存时间 {observed}。" not in text)
         or not stamp < changed <= cutoff
         or any(
             left.get(k) != right.get(k)
@@ -596,6 +610,143 @@ def _same_receipt_review(head, events, documents, body, sha, cutoff):
                 and before.get("actual_result") == after.get("actual_result") == text
             ):
                 return [pending["event_id"], head["event_id"]]
+    return None
+
+
+def _robot_mirror(tables, sn, entry):
+    """Verify both stored representations produced by robot_result_sync._remote_source."""
+    key, rid = entry["row_key"], entry["record_id"]
+    token = hashlib.sha256(("robot:" + rid).encode()).hexdigest()
+    source_id = str(uuid5(NAMESPACE_URL, f"rp1-robot-result:{sn}:{key}:{rid}"))
+    cached = [
+        row
+        for row in tables.get("robot_result_cache", [])
+        if row["sn"] == sn and row["row_key"] == key
+    ]
+    if (
+        len(cached) != 1
+        or cached[0]["record_id"] != rid
+        or cached[0]["observed_at"] != entry["observed_at"]
+        or json.loads(cached[0]["payload"]) != entry
+    ):
+        return False
+    for row in tables.get("report_source_history", []):
+        if (row.get("sn"), row["row_key"], row.get("source_token"), row["record_id"]) != (
+            sn,
+            key,
+            token,
+            source_id,
+        ):
+            continue
+        saved = json.loads(row["snapshot"])
+        if (
+            saved.get("record_id") == source_id
+            and saved.get("source_token") == token
+            and saved.get("edited") is False
+            and saved.get("evidence_inputs") == [entry]
+            and all(
+                saved.get(k) == entry["row"][k]
+                for k in ("row_key", "sample_id", "verdict", "actual_result", "source_kind")
+            )
+        ):
+            return True
+    return False
+
+
+def _paired_firmware_review(sn, cid, robot, dof, lookup, states, documents, cutoff):
+    """A mirrored pair proves the review lineage, never an attachment or an approval."""
+    from app.services.ledger_core import actual_time
+
+    head, params = (lookup.get(states.get(key, {}).get("head")) for key in ("SYS-003", "SYS-004"))
+    if not head or not params or len(head["parents"]) != 1:
+        return None
+    pending = lookup.get(head["parents"][0])
+    stamp = actual_time(head)
+    if (
+        not pending
+        or not stamp
+        or pending["evidence"] != head["evidence"]
+        or not head.get("origin")
+        or not stamp < cutoff
+    ):
+        return None
+    entries = []
+    for e, key, verdict in (
+        (pending, "SYS-003", "待复核"),
+        (head, "SYS-003", "通过"),
+        (params, "SYS-004", "通过"),
+    ):
+        entry = (e.get("summary") or {}).get("entry") or {}
+        row = entry.get("row") or {}
+        if (
+            e["kind"] != "measurement"
+            or e["sn"] != sn
+            or e["cycle_id"] != cid
+            or e["origin"] != head["origin"]
+            or e["verdict"] != verdict
+            or e["row_key"] != key
+            or entry.get("row_key") != key
+            or row.get("row_key") != key
+            or row.get("source_kind") != "ros2"
+            or row.get("verdict") != verdict
+            or row.get("robot_id") != robot
+            or row.get("model_dof") != dof
+            or row.get("sample_id") != sn
+            or not row.get("actual_result")
+            or CUT in row["actual_result"]
+            or actual_time(e) != stamp
+            or not entry.get("observed_at")
+            or not entry.get("record_id")
+            or entry["record_id"] != e.get("legacy_record_id")
+            or entry["record_id"] != record_id(entry["observed_at"], row)
+            or not stamp <= instant(entry["observed_at"]) <= cutoff
+        ):
+            return None
+        entries.append(entry)
+    old, new, paired = entries
+    left, right = old["row"], new["row"]
+    if (
+        instant(old["observed_at"]) != stamp
+        or instant(new["observed_at"]) <= stamp
+        or any(
+            left.get(k) != right.get(k)
+            for k in left.keys() | right.keys()
+            if k not in {"notes", "verdict", "tested_at"}
+        )
+    ):
+        return None
+    # Both projections must contain the same single observation, with all four
+    # fields for each unique CAN address. A matching timestamp alone is insufficient.
+    readings = []
+    for entry in (new, paired):
+        text = entry["row"]["actual_result"]
+        times = re.findall(r"观察时间：([^。]+)。", text)
+        if (
+            len(times) != 1
+            or instant(times[0]) != stamp
+            or f"回执记录覆盖 {dof}/{dof} 台；检查已返回；观察时间：" not in text
+        ):
+            return None
+        lines = re.findall(
+            rf"^({ADDRESS}：型号 [^；\n]+；FW [^；\n]+；HW [^；\n]+；协议 [^。\n]+。)",
+            text,
+            re.MULTILINE,
+        )
+        if len(lines) != dof or len({line.split("：")[0] for line in lines}) != dof:
+            return None
+        readings.append(set(lines))
+    if readings[0] != readings[1]:
+        return None
+    for tables, manifest in documents:
+        if (
+            manifest.get("cycle_id") == cid
+            and manifest.get("robot_id") == robot
+            and manifest.get("source_kind") == "ros2"
+            and manifest.get("model") == f"{dof}轴"
+            and _robot_mirror(tables, sn, new)
+            and _robot_mirror(tables, sn, paired)
+        ):
+            return [pending["event_id"], head["event_id"]]
     return None
 
 
@@ -712,9 +863,17 @@ def inspect_motors(sn, cid, model, robot, events, states, rows, documents, cutof
                 profile_version=r.get("profile_version"),
             )
             originals[code] = r
-            if info["complete"] and state.get("verdict") == "通过" and r.get("observed_at"):
+            if info["complete"] and state.get("verdict") == "通过":
                 pair_ids = _same_receipt_review(
-                    event, lookup, documents, body, meta["sha256"], cutoff
+                    event,
+                    lookup,
+                    documents,
+                    body,
+                    meta["sha256"],
+                    cutoff,
+                    firmware_saved_at=meta["created_at"]
+                    if meta["name"].startswith("motor-firmware-")
+                    else None,
                 )
                 if pair_ids:
                     info["same_receipt_review"] = pair_ids
@@ -740,6 +899,17 @@ def inspect_motors(sn, cid, model, robot, events, states, rows, documents, cutof
         and address_sets["SYS-003"] != address_sets["SYS-004"]
     ):
         checks["SYS-004"].update(complete=False, reason="SYS-003、SYS-004 的实测电机地址集合不一致")
+    if (
+        "SYS-003" not in originals
+        and documents
+        and all(
+            checks.get(k, {}).get("complete") and states.get(k, {}).get("verdict") == "通过"
+            for k in ("SYS-003", "SYS-004")
+        )
+    ):
+        pair = _paired_firmware_review(sn, cid, robot, dof, lookup, states, documents, cutoff)
+        if pair:
+            checks["SYS-003"]["robot_pair_review"] = pair
     return texts, checks, originals
 
 
@@ -937,7 +1107,11 @@ def check_retests(events, states, *, motor_checks=None):
                     and other["verdict"] == "待复核"
                     and head["parents"] == [p]
                     and proof.get("complete")
-                    and proof.get("same_receipt_review") == [p, head["event_id"]]
+                    and (
+                        proof.get("same_receipt_review") == [p, head["event_id"]]
+                        or k == "SYS-003"
+                        and proof.get("robot_pair_review") == [p, head["event_id"]]
+                    )
                 ):
                     continue
                 if (

@@ -1,7 +1,8 @@
 """Selection must not depend on delivery or local clock order."""
 
+from datetime import datetime, timezone
+
 import pytest
-from app.core.errors import AppError
 from app.services import ledger_core as core
 from app.services import reimage
 
@@ -135,20 +136,17 @@ def test_complete_then_interrupted_and_reviewed_batch():
     )
 
 
-def test_reimage_requires_current_board_and_wifi_not_hotspot():
+def test_os_or_board_replacement_without_image_upgrade_requires_no_retest():
     states = core.project([result(k, LATE, "通过", batch="a" * 64) for k in core.BOARD_GROUP], CID)
-    facts = {"wireless_links": {"SYS-014": dict(measurement_id="b" * 64, verdict="通过")}}
     doc = {
-        "tables": {
-            "board_assessments": [dict(sha256="a" * 64)],
-            "wifi_tests": [dict(sha256="b" * 64)],
-        },
+        "sn": SN,
+        "tables": {"board_assessments": [], "wifi_tests": []},
         "acquisitions": [
-            dict(instance="new", code="SYS-001", reference="a" * 64),
+            dict(instance="old", code="SYS-001", reference="a" * 64),
             dict(instance="old", code="SYS-014", reference="b" * 64),
         ],
     }
-    with pytest.raises(AppError, match="SYS-014"):
-        reimage.enforce("new", states, facts, [doc])
-    doc["acquisitions"][1]["instance"] = "new"
-    reimage.enforce("new", states, facts, [doc])
+    assert (
+        reimage.enforce(dict(sn=SN, n=1), "R", states, [], [doc], datetime.now(timezone.utc))
+        is None
+    )

@@ -20,7 +20,7 @@ def current(conn, sn, identity):
     after = change["after"] or {}
     if change["change"] == "BOARD_REPLACED":
         # A changed fingerprint can also be a change of the readable hardware source.
-        # Never reuse measurements from the former controller / system instance.
+        # Keep the installation marker for traceability only.
         if (
             before.get("robot_id") == identity["robot_id"]
             and before.get("hw_fingerprint") != identity["hw_fingerprint"]
@@ -40,44 +40,46 @@ def current(conn, sn, identity):
     return tag
 
 
-def enforce(tag, states, facts, documents, *, identity=None):
-    """Match the selected board and network records themselves, never backup/receipt times."""
-    if not tag:
-        return
+def enforce(cycle, robot, states, events, documents, cutoff):
+    """Only a confirmed product version upgrade can add retests to final submission."""
+    from app.services import image_retest
+
     parent = states.get("SYS-001", {})
-    wifi = facts["wireless_links"].get("SYS-014", {})
-    for code, reference, table in (
-        ("SYS-001", parent.get("board_batch"), "board_assessments"),
-        ("SYS-014", wifi.get("measurement_id"), "wifi_tests"),
+    params = states.get("SYS-004", {})
+    head = next((e for e in events if e["event_id"] == params.get("head")), {})
+    entry = (head.get("summary") or {}).get("entry") or {}
+    row = entry.get("row") or {}
+    observed = None
+    if (
+        head.get("kind") == "measurement"
+        and row.get("robot_id") == robot
+        and row.get("sample_id") == cycle["sn"]
+        and row.get("row_key") == "SYS-004"
     ):
-        tags = set()
-        for doc in documents:
-            for original in (doc, *doc.get("sn_history", ())):
-                if not reference or not any(
-                    r["sha256"] == reference for r in original["tables"][table]
-                ):
-                    continue
-                for row in original.get("acquisitions", []):
-                    if row["code"] != code or row["reference"] != reference:
-                        continue
-                    instance = row["instance"]
-                    if original is not doc:
-                        # instance_tag includes the original spelling of the SN.
-                        if (
-                            not identity
-                            or core.instance_tag(doc["sn"], identity) != tag
-                            or core.instance_tag(original["sn"], identity) != instance
-                        ):
-                            tags.add(None)
-                            continue
-                        instance = tag
-                    tags.add(instance)
-        if tags != {tag}:
-            raise AppError("ledger_reimage_required", code + " 需在本次刷机后实测并同步原件", 409)
-    if parent.get("verdict") not in ("通过", "不通过") or wifi.get("verdict") not in (
-        "通过",
-        "不通过",
+        observed = image_retest.parameter_time(row)
+    change = image_retest.evaluate(
+        cycle["sn"],
+        robot,
+        documents,
+        parent.get("board_batch"),
+        observed,
+        opened=cycle.get("opened_at") if cycle["n"] > 1 else None,
+        cutoff=cutoff,
+    )
+    if not change:
+        return None
+    if change["required"]:
+        raise AppError(
+            "ledger_reimage_required",
+            f"实测镜像 {change['previous']} → {change['version']}，请补测 "
+            + "、".join(change["required"])
+            + " 并同步原件",
+            409,
+        )
+    if parent.get("verdict") not in ("通过", "不通过") or any(
+        states.get(key, {}).get("verdict") not in ("通过", "不通过") for key in core.BOARD_ROWS
     ):
-        raise AppError("ledger_reimage_required", "请完成本次自检及 Wi-Fi 测试与复核", 409)
-    if any(states.get(key, {}).get("verdict") not in ("通过", "不通过") for key in core.BOARD_ROWS):
-        raise AppError("ledger_reimage_required", "本次自检缺项或尚未完成复核", 409)
+        raise AppError("ledger_reimage_required", "请完成本版 SYS-001 自检及复核", 409)
+    if params.get("verdict") not in ("通过", "不通过"):
+        raise AppError("ledger_reimage_required", "请复核本版 SYS-004 电机参数", 409)
+    return change

@@ -484,7 +484,9 @@ def test_one_click_restore_after_controller_change_and_local_retest(
         ]
         assert result["backup"]["complete"] and result["backup"]["counts"]["segment"] == 2
         assert result["transfer"]["segments"] == 1 and result["transfer"]["uploaded"] == 2
-        assert result["retest"] == ["SYS-001 基础自检", "SYS-014 Wi-Fi"]
+        # A confirmed controller replacement alone proves no image version change.
+        assert result["reimage_instance"] and not result["retest"]
+        assert not result.get("reimage_blocker")
         again = svc._ledger("ledger_sync", request)["ledger"]
         assert again["transfer"] == dict(pulled=0, uploaded=0, segments=0)
         data = read(http, sn)

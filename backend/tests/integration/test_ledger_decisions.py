@@ -225,9 +225,13 @@ def test_newer_measurement_while_popup_open(desk, tmp_path, monkeypatch):
     assert next(r["original"] for r in snapshot["rows"] if r["row_key"] == "SYS-002") == "中断"
 
 
-@pytest.mark.parametrize("key", ["SYS-003", "SYS-004"])
-@pytest.mark.parametrize("defect", ["", "actor", "token", "time", "receipt", "prior_failure"])
-def test_direct_review_of_physical_receipt(key, defect):
+@pytest.mark.parametrize(
+    "key,standalone", [("SYS-003", False), ("SYS-004", False), ("SYS-003", True)]
+)
+@pytest.mark.parametrize(
+    "defect", ["", "actor", "token", "time", "receipt", "prior_failure", "wrong_stamp"]
+)
+def test_direct_review_of_physical_receipt(key, standalone, defect):
     import json
 
     from app.core.errors import AppError
@@ -236,10 +240,15 @@ def test_direct_review_of_physical_receipt(key, defect):
     when = "2026-12-25T02:09:46.752173+00:00"
     later = "2026-12-25T02:09:54.798819+00:00"
     sha = "a" * 64
-    body = dict(sn=SN, result=dict(observed_at=when))
+    stamp = later if defect == "wrong_stamp" else when
+    body = (
+        dict(sn=SN, request=dict(operation="check"), result=dict(state="completed"))
+        if standalone
+        else dict(sn=SN, result=dict(observed_at=stamp))
+    )
     original = dict(
         row_key=key,
-        actual_result="同一次完整电机回执",
+        actual_result="同一次完整电机回执" + (f"保存时间 {when}。" if standalone else ""),
         sample_id=SN,
         robot_id="RP-1",
         source_kind="ros2",
@@ -297,7 +306,13 @@ def test_direct_review_of_physical_receipt(key, defect):
     add(original, when)
     add(reviewed, later)
     proof = mr._same_receipt_review(
-        events[-1], {e["event_id"]: e for e in events}, [(tables, {})], body, sha, mr.instant(later)
+        events[-1],
+        {e["event_id"]: e for e in events},
+        [(tables, {})],
+        body,
+        sha,
+        mr.instant(later),
+        firmware_saved_at=stamp if standalone else None,
     )
     states = core.project(events, SN + "#1", robot="RP-1", strict=True)
     checks = {key: dict(complete=True, same_receipt_review=proof)}

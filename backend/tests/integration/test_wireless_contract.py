@@ -418,7 +418,7 @@ def test_same_observation_review_does_not_hide_a_failure():
         check_retests([event(1, "不通过"), event(2, "通过")], states)
 
 
-def test_reimage_keeps_history_and_requires_this_installation_wifi_and_board(with_image, desk):
+def test_same_image_keeps_history_and_never_forces_board_or_wifi(with_image, desk):
     http, app, api, store, uid, *_ = desk
     account = dict(
         robot_id=ROBOT, hw_fingerprint="mainboard", archive_id="arc1", os_instance_id="first"
@@ -428,24 +428,13 @@ def test_reimage_keeps_history_and_requires_this_installation_wifi_and_board(wit
     archive = dict(account, archive_id="arc2", os_instance_id="second")
     ledger_sync._remember_archive(store, ROBOT, SN, dict(archive, header=archive))
     state = ledger_sync.sync_backend(store, api, SN, owner=uid)
-    assert len(state["retest"]) == 2
+    assert not state["retest"] and "reimage_blocker" not in state
     assert state["reimage_instance"] == ledger.core.instance_tag(SN, archive)
     assert (
         http.post(BASE + "/identity", json=dict(account, expected_archive_id="arc2")).status_code
         == 409
     )
-    board.capture(store, board.reports(), str(uuid4()))
-    store.save_report_edits(SN, [board.decision(board.rows(store)["SYS-001"])], station_id="PC-01")
-    ledger_sync.record_local(store, SN)
-    state = ledger_sync.sync_backend(store, api, SN, owner=uid)
-    assert state["retest"] == ["SYS-014 Wi-Fi"]
-    backup = ledger_evidence.sync(store, api, SN, state, uid)
-    body = dict(desk[-1], backup_fingerprint=backup["fingerprint"])
-    body.update({k: state[k] for k in ("event_count", "basis_digest", "identity_digest")})
-    assert send(http, body).json()["error"]["code"] == "ledger_reimage_required"
-    store.save_wifi(raw())
-    state = ledger_sync.sync_backend(store, api, SN, owner=uid)
-    assert not state["retest"]
+    assert http.get(BASE).json()["data"]["reimage_instance"] is None
     backup = ledger_evidence.sync(store, api, SN, state, uid)
     receipt = ledger_sync.final_submit(
         store,

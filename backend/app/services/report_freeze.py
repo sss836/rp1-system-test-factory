@@ -143,12 +143,12 @@ def collect(
             simulated=simulated,
             archived=previous(conn, cid, robot, cutoff, sn, model),
         )
-        if "backup_fingerprint" in body:
-            from app.services import reimage, robot_ledger
+        if "backup_fingerprint" in body and not simulated:
+            from app.services import reimage
 
-            identity = robot_ledger.identity(conn, sn)
-            tag = reimage.current(conn, sn, identity)
-            reimage.enforce(tag, states, facts, documents, identity=identity)
+            change = reimage.enforce(cycle, robot, states, events, documents, cutoff)
+            if change:
+                facts["image_upgrade"] = change
         texts, checks, originals = motor_receipts.inspect_motors(
             sn, cid, model, robot, events, states, rows, docs, cutoff
         )

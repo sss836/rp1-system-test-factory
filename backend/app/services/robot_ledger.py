@@ -473,7 +473,11 @@ def read(conn, sn, cycle_id=None, after=None, *, summaries=True):
         "sn": sn,
         "cycle": {k: cycle[k] for k in ("cycle_id", "state", "n", "opened_at", "opened_reason")},
         "model": model,
-        "reimage_instance": reimage.current(conn, sn, identity(conn, sn)),
+        # Older clients treat a non-empty reimage_instance as a mandatory Wi-Fi
+        # retest. Expose installation history separately from the version policy.
+        "reimage_instance": None,
+        "installation_instance": reimage.current(conn, sn, identity(conn, sn)),
+        "image_retest_contract": 1,
         "verified_reviews": context["reviewed"],
         "decision_review": ledger_decisions.offer(events, states, model, context["robot"]),
         "decided_heads": ledger_decisions.decided_heads(conn, cycle["cycle_id"], events, states),
@@ -743,8 +747,12 @@ def final_submit(conn, sn, cycle_id, body, user, station, version, *, origin=Non
         from app.services.results import guard_legacy_submission
 
         guard_legacy_submission(conn, sn, version)
+        # The legacy final-report body cannot identify an original backup.
+        # Keep its existing boundary without inferring a test from the OS tag.
         if reimage.current(conn, sn, identity(conn, sn)):
-            raise AppError("ledger_reimage_required", "刷机后请用新版上位机核实原件并统一提交", 409)
+            raise AppError(
+                "ledger_unified_required", "请用支持原件核对的上位机统一提交整机报告", 409
+            )
     elif generated is None:
         raise ValueError("统一提交需要事务内归档")
     from app.services import frozen_wireless, report_freeze
