@@ -174,6 +174,9 @@ class Print:
         self.start("01    测试结论")
         ctx, h = self.ctx, self.head
         self.t(L, 91, "整机出厂测试报告", 24, INK, True)
+        if self.ctx.get("software_edition"):
+            self.box(L + 210, 70, 86, 24, "#EDF7F4")
+            self.t(L + 253, 86, "软件明细版", 11, TEAL, True, "center")
         self.t(R, 89, ctx["overall"], 19, color(ctx["overall"]), True, "right", 190)
         self.t(
             L,
@@ -960,10 +963,78 @@ class Print:
         )
         self.end()
 
+    def software_page(self, offset):
+        inventory = self.ctx["software"]
+        packages = inventory["rows"]
+        stamp = instant(inventory.get("observed"))
+        time = stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp else "未记录"
+        rendering = packages[offset : offset + 19]
+        self.start_detail(
+            "已安装软件版本" + ("（续）" if offset else ""),
+            f"整机自检    /    RP005      ·      读取时间    {time}      ·      共读取 {inventory['total']} 个软件包",
+            "03    基础自检    /    软件明细",
+        )
+        versions = (self.ctx.get("measurements") or {}).get("board_versions") or {}
+        for x, title, value, tint in (
+            (L, "BMS 服务版本", versions.get("bms_service"), TEAL),
+            (L + WIDTH / 2 + 5, "电池固件版本", versions.get("battery_firmware"), BLUE),
+        ):
+            w = WIDTH / 2 - 5
+            self.box(x, 137, w, 40, "#EDF7F4" if tint == TEAL else "#EFF5FC")
+            self.box(x, 137, 3, 40, tint)
+            self.t(x + 14, 161, title, 10, INK, True)
+            self.t(x + w - 14, 162, value or "—", 14, tint, True, "right", w - 105)
+        y = 190
+        self.box(L, y, WIDTH, 26, INK)
+        for x, label in ((12, "序号"), (54, "软件包"), (252, "用途")):
+            self.t(L + x, y + 17, label, 9.5, WHITE, True)
+        self.t(R - 14, y + 17, "实测包版本", 9.5, WHITE, True, "right")
+        y += 26
+        for i, (name, purpose, version) in enumerate(rendering):
+            focus = name in {"roboparty-bms", "roboparty-imu", "roboparty-motors", "robopi-addon"}
+            self.box(L, y, WIDTH, 25, "#EDF7F4" if focus else (MIST if i % 2 else WHITE))
+            if focus:
+                self.box(L, y, 2, 25, TEAL)
+            self.t(L + 17, y + 16.5, f"{i + offset + 1:02}", 9, SOFT)
+            self.t(L + 54, y + 16.5, name, 10.4, INK, focus, limit=189)
+            self.t(L + 252, y + 16.5, purpose, 10, INK, focus, limit=106)
+            self.t(R - 14, y + 16.5, version, 10.6, TEAL if focus else INK, True, "right", 144)
+            self.line(L, y + 25, R, ink="#DFE8ED", weight=0.4)
+            y += 25
+        self.t(L, 714, "版本说明", 10, INK, True)
+        self.t(
+            R,
+            714,
+            f"{offset + 1} – {offset + len(rendering)}  /  {len(packages)}",
+            9,
+            SOFT,
+            False,
+            "right",
+        )
+        self.t(
+            L,
+            734,
+            "表内保留完整软件包版本及打包修订号。电池固件取自同批次 RP022，另列于页首。",
+            9.4,
+            SOFT,
+        )
+        self.t(
+            L,
+            752,
+            "用途仅作说明。RP005 检查必需基础包的安装情况，各软件包的版本仅作实测记录。",
+            9.4,
+            SOFT,
+        )
+        if inventory["total"] != len(packages):
+            self.t(L, 770, "部分条目无法安全展示，完整清单请核对 RP005 原件。", 9, AMBER)
+        self.end()
+
     def chapter_pages(self):
         tasks = []
         for offset in range(0, len(self.ctx.get("basic", [])), 9):
             tasks.append((self.checks, (offset,)))
+        for offset in range(0, len((self.ctx.get("software") or {}).get("rows", [])), 19):
+            tasks.append((self.software_page, (offset,)))
         m = self.ctx.get("motor", {})
         if m.get("truncated") and not m.get("buses"):
             tasks.append((self.motor_page, ("version", [])))

@@ -23,6 +23,10 @@ def check_chat(chat):
 def file_delivery(kind, payload, recipients):
     if kind != "card.ledger_report" or payload.get("source_kind") != "real":
         return False
+    if payload.get("edition") and (
+        not os.getenv("MFG_LEDGER_PDF_CHAT_SHA256") or not recipients - {""}
+    ):
+        raise AppError("report_chat_changed", "原报告群配置不可用", 409)
     if not os.getenv("MFG_LEDGER_PDF_CHAT_SHA256"):
         return False
     # Verify ALL recipients before creating any delivery, even after a configuration change.
@@ -45,7 +49,17 @@ def booklet(conn, p):
         raise AppError("report_identity_mismatch", "报告状态或实机身份不符", 409)
     with verified_file(ctx["storage_path"], ctx["size_bytes"], ctx["sha256"]) as stored:
         pdf = stored.read()
-    if not ctx.get("backup_fingerprint") and supplement(ctx["report_rows"]).get("layout") != LAYOUT:
+    if p.get("edition"):
+        if (
+            p["edition"] != "software-v1"
+            or not p.get("expected_pdf_sha256")
+            or p.get("original_sha256") != ctx["sha256"]
+        ):
+            raise AppError("report_pdf_mismatch", "软件明细版与原件不匹配", 409)
+        pdf = ledger.software_copy(conn, ctx)
+    elif (
+        not ctx.get("backup_fingerprint") and supplement(ctx["report_rows"]).get("layout") != LAYOUT
+    ):
         # Same frozen inputs as the illustrated download. No write to the original.
         ctx.update(derived=True, archive_status=None)
         ctx = ledger.prepare_illustrated(conn, ctx)
@@ -70,6 +84,8 @@ def booklet(conn, p):
     )
     sn = re.sub("[^a-zA-Z0-9_.-]", "_", ctx["sn"])[:64]
     filename = f"RP1_{prefix}{sn}_第{ctx['cycle_n']}轮_r{ctx['revision']}_整机出厂测试报告.pdf"
+    if p.get("edition"):
+        filename = filename.removesuffix(".pdf") + "_软件明细版.pdf"
     return pdf, filename, sha
 
 
@@ -81,6 +97,17 @@ def deliver(conn, api, delivery, rid):
     p = source["payload"]
     if source["kind"] != "card.ledger_report" or p.get("report_id") != rid:
         raise AppError("report_source_mismatch", "飞书投递来源不符", 409)
+    if p.get("edition") and not one(
+        conn,
+        """
+            SELECT d.id FROM mfg_message_deliveries d JOIN mfg_outbox o ON o.id=d.source_event
+            WHERE o.kind='card.ledger_report' AND o.payload->>'report_id'=:rid
+              AND o.payload->>'edition' IS NULL AND d.chat_id=:chat AND d.sent_at IS NOT NULL
+            LIMIT 1""",
+        rid=str(rid),
+        chat=delivery["chat_id"],
+    ):
+        raise AppError("report_chat_changed", "未找到原群签收记录", 409)
     pdf, filename, sha = booklet(conn, p)
     headers = {"Authorization": "Bearer " + api.tenant_token()}
     stage = "upload"
@@ -134,9 +161,68 @@ def deliver(conn, api, delivery, rid):
             "sha256": sha,
             "size_bytes": len(pdf),
             "layout": LAYOUT,
+            "edition": p.get("edition"),
             "msg_type": "file",
             "confirmed_type": meta.get("msg_type") == "file",
             "confirmed_chat": meta.get("chat_id") == delivery["chat_id"],
         },
     )
     return mid
+
+
+def queue_edition(conn, sn, rid, body, user):
+    """A single admin-confirmed supplement, unrelated to QA, retries and report revision."""
+    from app.services.business_db import enqueue, lock
+
+    rid = str(rid)
+    key = "ledger-software-v1:" + rid
+    lock(conn, key)
+    ctx = ledger.report_context(conn, rid)
+    if ctx["sn"] != sn or ctx["sha256"] != body.original_sha256:
+        raise AppError("report_pdf_mismatch", "原件版本不一致", 409)
+    if not one(
+        conn,
+        """SELECT 1 FROM mfg_audit WHERE target=:rid
+        AND action='ledger.software_download' AND actor_user_id=:actor
+        AND detail->>'original_sha256'=:original AND detail->>'sha256'=:preview LIMIT 1""",
+        rid=rid,
+        actor=user["id"],
+        original=body.original_sha256,
+        preview=body.preview_sha256,
+    ):
+        raise AppError("report_preview_required", "请先核对本次明细版 PDF", 409)
+    if not one(
+        conn,
+        """SELECT 1 FROM mfg_audit WHERE target=:rid AND action='ledger.feishu_pdf_sent'
+                     AND detail->>'sha256'=:original AND detail->>'confirmed_chat'='true'
+                     AND detail->>'msg_type'='file' LIMIT 1""",
+        rid=rid,
+        original=body.original_sha256,
+    ):
+        raise AppError("report_scope", "原群尚未确认接收此 PDF", 409)
+    prior = one(conn, "SELECT id,payload FROM mfg_outbox WHERE dedupe_key=:k", k=key)
+    if prior:
+        if prior["payload"].get("expected_pdf_sha256") != body.preview_sha256:
+            raise AppError("report_pdf_mismatch", "已有另一份明细版投递记录", 409)
+        return dict(source_event=prior["id"], reused=True)
+    payload = ledger.report_card(ctx) | dict(
+        edition="software-v1",
+        original_sha256=body.original_sha256,
+        expected_pdf_sha256=body.preview_sha256,
+    )
+    booklet(conn, payload)
+    enqueue(conn, "card.ledger_report", key, payload)
+    source = one(conn, "SELECT id FROM mfg_outbox WHERE dedupe_key=:k", k=key)["id"]
+    audit(
+        conn,
+        "ledger.software_requested",
+        rid,
+        actor=user["id"],
+        detail=dict(
+            source_event=source,
+            reason=body.reason,
+            original_sha256=body.original_sha256,
+            sha256=body.preview_sha256,
+        ),
+    )
+    return dict(source_event=source, reused=False)

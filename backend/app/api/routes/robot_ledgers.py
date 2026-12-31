@@ -166,6 +166,30 @@ def retry_render(report_id: UUID, body: Resend, request: Request, user: Quality,
         )
 
 
+class SoftwareEdition(Resend):
+    original_sha256: Hex64
+    preview_sha256: Hex64
+    confirmed: Literal[True]
+
+
+@router.post("/{sn}/reports/{report_id}/software-edition")
+def software_edition(
+    sn: str, report_id: UUID, body: SoftwareEdition, request: Request, user: Admin, key: Key
+):
+    from app.services.feishu import ledger_pdf
+
+    with request.app.state.engine.begin() as conn:
+        return ok(
+            idempotent(
+                conn,
+                user["id"],
+                key,
+                ["software-edition", sn, str(report_id), body.model_dump()],
+                lambda: ledger_pdf.queue_edition(conn, sn, report_id, body, user),
+            )
+        )
+
+
 @router.post("/reports/{report_id}/resend")
 def resend(report_id: UUID, body: Resend, request: Request, user: Quality):
     with request.app.state.engine.begin() as conn:
@@ -564,7 +588,7 @@ def report_pdf(
     report_id: UUID,
     request: Request,
     user: Reader,
-    view: Literal["auto", "original", "illustrated"] = "auto",
+    view: Literal["auto", "original", "illustrated", "software"] = "auto",
 ):
     # The platform reader has already authenticated its short-lived signed assertion.
     # Native downloads retain the exact bytes identified by the reports API.
@@ -573,7 +597,7 @@ def report_pdf(
     )
     with request.app.state.engine.begin() as conn:
         data, filename = robot_ledger.report_file(
-            conn, sn, report_id, user, illustrated=illustrated
+            conn, sn, report_id, user, illustrated=illustrated, software=view == "software"
         )
     return Response(
         data,

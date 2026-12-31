@@ -401,7 +401,7 @@ def same_motor_test(source, candidate, sn):
 
 
 def on_record(ctx, events, snaps):
-    from app.services import hand_charts
+    from app.services import hand_charts, installed_packages
     from app.services import ledger_backup as backup
     from app.services.report_trace import manifest_checked
 
@@ -457,6 +457,13 @@ def on_record(ctx, events, snaps):
             tables = backup.report_tables(
                 doc, m, ctx["sn"], approved=ctx.get("corrected_sources", ())
             )
+            batch = states.get("SYS-001", {}).get("board_batch")
+            if (
+                batch
+                and not ctx.get("software")
+                and rows.get("SYS-001/RP005", {}).get("board_batch") == batch
+            ):
+                ctx["software"] = installed_packages.inventory(tables, batch, robot)
             if tables.get("dexhand_checks"):
                 hand_docs.append(hand_charts.evidence(tables))
             for row in doc["rows"]:

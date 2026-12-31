@@ -1263,7 +1263,25 @@ def report_card(context):
     }
 
 
-def report_file(conn, sn, report_id, user, *, illustrated=False):
+def software_copy(conn, ctx):
+    """Read only the immutable event set and verified files of the chosen report."""
+    from app.services.ledger_report_pdf import render
+
+    if (
+        ctx["state"] != "RENDERED"
+        or not ctx.get("backup_fingerprint")
+        or ctx.get("revises_id")
+        or ctx.get("simulated")
+    ):
+        raise AppError("report_scope", "仅支持已生成且已核验原件的实机原报告", 409)
+    ctx.update(derived=True, software_edition=True, archive_status=None)
+    prepare_illustrated(conn, ctx)
+    if ctx.get("simulated") or not ctx.get("software"):
+        raise AppError("report_scope", "本次报告无可核验的 RP005 软件明细", 409)
+    return render(ctx)
+
+
+def report_file(conn, sn, report_id, user, *, illustrated=False, software=False):
     row = need(
         one(
             conn,
@@ -1283,6 +1301,16 @@ def report_file(conn, sn, report_id, user, *, illustrated=False):
             data = f.read()
     except (OSError, ValueError) as exc:
         raise AppError("ledger_report_integrity", "报告文件缺失或校验不符", 409) from exc
+    if software:
+        data = software_copy(conn, report_context(conn, report_id))
+        audit(
+            conn,
+            "ledger.software_download",
+            str(report_id),
+            actor=user["id"],
+            detail={"original_sha256": row["sha256"], "sha256": digest(data)},
+        )
+        return data, f"RP1-{sn}-r{row['revision']}-software.pdf"
     if illustrated:
         from app.services.illustrated_inputs import LAYOUT, supplement
         from app.services.ledger_report_pdf import render
@@ -1330,6 +1358,7 @@ def attach_notifications(conn, rows):
         FROM mfg_ledger_reports r
         LEFT JOIN LATERAL (SELECT id,attempts,last_error,done_at,failed_at FROM mfg_outbox
             WHERE kind='card.ledger_report' AND payload->>'report_id'=r.id::text
+            AND payload->>'edition' IS NULL
             ORDER BY id DESC LIMIT 1) c ON true
         LEFT JOIN mfg_message_deliveries d ON d.source_event=c.id
         LEFT JOIN mfg_outbox job ON job.dedupe_key='message:'||d.id::text
