@@ -13,6 +13,7 @@ if importlib.util.find_spec("rp1_monitor.ledger_evidence") is None:
 import test_board_batch as board
 from app.services import robot_ledger as ledger
 from app.services.business_db import digest, one, query
+from rp1_monitor import __version__ as pc_version
 from rp1_monitor import factory_store, ledger_evidence, ledger_sync
 from rp1_monitor.board_check_view import BoardCheckView
 from test_backup import Client, as_station
@@ -21,6 +22,9 @@ SN = board.SN
 BASE = ledger_sync.BASE + SN
 URL = BASE + "/cycles/1/unified-submissions"
 VERSION = "0.4.6+20261223.4"
+# These two pinned exporters only have explicit restore and the event basis digest.
+# The current client must also prove automatic recovery and the selected result digest.
+MANUAL_RESTORE = pc_version in {"0.4.6+20261223.4", "0.4.6+20261223.7"}
 
 
 @pytest.fixture
@@ -748,15 +752,25 @@ def test_single_sync_recovers_local_board_preserving_newer_work(desk, tmp_path):
         other.manual_preview = None
         ledger_sync.record_local(other, SN)
         state = ledger_sync.sync_backend(other, api, SN, owner=uid)
-        assert ledger_evidence.probe(other, api, SN)["changed"]
         assert not other.board_snapshot(SN)
-        assert ledger_evidence.automatic(other, api, SN, state, uid)["recovered"]
+        if MANUAL_RESTORE:
+            assert ledger_evidence.restore(other, api, SN, 1, uid)["recovered"]
+        else:
+            assert ledger_evidence.probe(other, api, SN)["changed"]
+            assert ledger_evidence.automatic(other, api, SN, state, uid)["recovered"]
         assert other.board_snapshot(SN)["executed"] == 17
         assert board.rows(other)["SYS-001"]["verdict"] == "通过"
         assert (
             next(r for r in other.report_rows(SN) if r["row_key"] == "SYS-002")["verdict"] == "通过"
         )
-        assert not ledger_evidence.automatic(other, api, SN, state, uid)
+        if MANUAL_RESTORE:
+            before = ledger_sync.sync_backend(other, api, SN, owner=uid)
+            assert ledger_evidence.restore(other, api, SN, 1, uid)["recovered"]
+            after = ledger_sync.sync_backend(other, api, SN, owner=uid)
+            assert before["basis_digest"] == after["basis_digest"] == state["basis_digest"]
+            assert after["unsent"] == 0
+        else:
+            assert not ledger_evidence.automatic(other, api, SN, state, uid)
         assert not http.get(BASE).json()["data"]["submissions"]
         clean(app)
 
@@ -817,9 +831,12 @@ def test_same_assessment_review_needs_the_linked_original(business_app, tmp_path
         remote = http.get(BASE + "?summaries=false").json()["data"]
         assert remote["verified_reviews"] == [proof["event_id"]]
         assert not remote["readiness"]["hard_blockers"]
-        assert (
-            remote["selection_digest"]
-            == ledger_sync.sync_backend(store, api, SN, owner=uid)["selection_digest"]
-        )
-        assert remote["basis_digest"] == state["basis_digest"]
+        refreshed = ledger_sync.sync_backend(store, api, SN, owner=uid)
+        assert remote["basis_digest"] == state["basis_digest"] == refreshed["basis_digest"]
+        assert remote["event_count"] == refreshed["event_count"]
+        if MANUAL_RESTORE:
+            assert "selection_digest" not in refreshed
+            assert len(remote["selection_digest"]) == 64
+        else:
+            assert remote["selection_digest"] == refreshed["selection_digest"]
         clean(app)

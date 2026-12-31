@@ -416,38 +416,3 @@ def test_same_observation_review_does_not_hide_a_failure():
     check_retests([event(1, "待复核"), event(2, "通过")], states)
     with pytest.raises(AppError):
         check_retests([event(1, "不通过"), event(2, "通过")], states)
-
-
-def test_same_image_keeps_history_and_never_forces_board_or_wifi(with_image, desk):
-    http, app, api, store, uid, *_ = desk
-    account = dict(
-        robot_id=ROBOT, hw_fingerprint="mainboard", archive_id="arc1", os_instance_id="first"
-    )
-    assert http.post(BASE + "/identity", json=account).is_success
-    store.save_wifi(raw())
-    archive = dict(account, archive_id="arc2", os_instance_id="second")
-    ledger_sync._remember_archive(store, ROBOT, SN, dict(archive, header=archive))
-    state = ledger_sync.sync_backend(store, api, SN, owner=uid)
-    assert not state["retest"] and "reimage_blocker" not in state
-    assert state["reimage_instance"] == ledger.core.instance_tag(SN, archive)
-    assert (
-        http.post(BASE + "/identity", json=dict(account, expected_archive_id="arc2")).status_code
-        == 409
-    )
-    assert http.get(BASE).json()["data"]["reimage_instance"] is None
-    backup = ledger_evidence.sync(store, api, SN, state, uid)
-    receipt = ledger_sync.final_submit(
-        store,
-        api,
-        SN,
-        acknowledged=[r["row_key"] for r in state["readiness"]["pending"]],
-        tester="张三",
-        uploader="李四",
-        backup=backup,
-        expected=ledger_sync.review_basis(state),
-        owner=uid,
-    )
-    assert len(receipt["report_rows"]) == len(ledger.PROJECT_ROWS)
-    assert receipt["wireless_links"]["SYS-014"]["verdict"] == "通过"
-    assert receipt["wireless_links"]["SYS-015"]["reason"]
-    assert not ledger_sync.sync_backend(store, api, SN, owner=uid)["retest"]

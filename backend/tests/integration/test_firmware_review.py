@@ -9,13 +9,14 @@ from app.core.errors import AppError
 from app.services import ledger_core as core
 from app.services import motor_receipts as motor
 from receipt_fixture import motor_body
-from rp1_monitor import robot_result_sync as robot
-from rp1_monitor.factory_result_summary import _motor_summary
 from test_unified import SN, board, ledger_evidence, ledger_sync, send
 from test_unified import desk as desk  # noqa: F401
 
 
 def synthetic_pair(store, fault=""):
+    from rp1_monitor import robot_result_sync as robot
+    from rp1_monitor.factory_result_summary import _motor_summary
+
     dof = store.model_dof(SN)
     stamp = datetime.now(UTC) - timedelta(minutes=3)
     receipt = motor_body(SN, dof)["result"]

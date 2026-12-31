@@ -276,3 +276,10 @@ def test_original_pdf_after_correction(business_app, tmp_path, monkeypatch, reim
         assert http.get(
             ledger.BASE + target + "/reports/" + receipt["report_id"] + ".pdf"
         ).content.startswith(b"%PDF")
+
+
+@pytest.mark.parametrize("dof", [24, 28])
+def test_corrected_motor_completion_needs_pinned_evidence(monkeypatch, dof):
+    from test_motor_review_completion import assert_lossless_completion
+
+    assert_lossless_completion(monkeypatch, dof, corrected=True)

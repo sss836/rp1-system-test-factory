@@ -6,12 +6,11 @@ from uuid import uuid4
 
 import pytest
 from app.services import image_retest as policy
+from app.services import robot_ledger as ledger
 from receipt_fixture import motor_body
-from rp1_monitor import image_retest as pc
-from rp1_monitor import reimage
-from test_unified import SN, board, ledger_evidence, ledger_sync, send
+from test_unified import BASE, SN, board, ledger_evidence, ledger_sync, send
 from test_unified import desk as desk  # noqa: F401
-from test_wireless_contract import ENV, ROBOT
+from test_wireless_contract import ENV, ROBOT, raw
 from test_wireless_contract import with_image as with_image  # noqa: F401
 
 
@@ -54,6 +53,8 @@ def add_read(at, version):
     ],
 )
 def test_only_confirmed_upgrades_affect_measurements(change):
+    from rp1_monitor import image_retest as pc
+
     t1 = "2026-01-01T00:00:00Z"
     t2 = "2026-01-03T00:00:00Z"
     t3 = "2026-01-05T00:00:00Z"
@@ -107,6 +108,8 @@ def test_only_confirmed_upgrades_affect_measurements(change):
 
 
 def test_upgrade_keeps_uploads_and_only_retests_board_and_parameters(with_image, desk, tmp_path):
+    from rp1_monitor import reimage
+
     http, app, api, store, uid, _, _, body = desk
     current = env("2.0.6")
     assert reimage.observe(store, SN, ROBOT, current)
@@ -165,3 +168,38 @@ def test_upgrade_keeps_uploads_and_only_retests_board_and_parameters(with_image,
     store.save_report_edits(SN, [board.decision(row)], station_id="PC-01")
     capture()
     sync_and_submit([])
+
+
+def test_same_image_keeps_history_and_never_forces_board_or_wifi(with_image, desk):
+    http, app, api, store, uid, *_ = desk
+    account = dict(
+        robot_id=ROBOT, hw_fingerprint="mainboard", archive_id="arc1", os_instance_id="first"
+    )
+    assert http.post(BASE + "/identity", json=account).is_success
+    store.save_wifi(raw())
+    archive = dict(account, archive_id="arc2", os_instance_id="second")
+    ledger_sync._remember_archive(store, ROBOT, SN, dict(archive, header=archive))
+    state = ledger_sync.sync_backend(store, api, SN, owner=uid)
+    assert not state["retest"] and "reimage_blocker" not in state
+    assert state["reimage_instance"] == ledger.core.instance_tag(SN, archive)
+    assert (
+        http.post(BASE + "/identity", json=dict(account, expected_archive_id="arc2")).status_code
+        == 409
+    )
+    assert http.get(BASE).json()["data"]["reimage_instance"] is None
+    backup = ledger_evidence.sync(store, api, SN, state, uid)
+    receipt = ledger_sync.final_submit(
+        store,
+        api,
+        SN,
+        acknowledged=[r["row_key"] for r in state["readiness"]["pending"]],
+        tester="张三",
+        uploader="李四",
+        backup=backup,
+        expected=ledger_sync.review_basis(state),
+        owner=uid,
+    )
+    assert len(receipt["report_rows"]) == len(ledger.PROJECT_ROWS)
+    assert receipt["wireless_links"]["SYS-014"]["verdict"] == "通过"
+    assert receipt["wireless_links"]["SYS-015"]["reason"]
+    assert not ledger_sync.sync_backend(store, api, SN, owner=uid)["retest"]

@@ -124,8 +124,11 @@ def completion(monkeypatch, dof, defect=None, *, corrected=False):
 
 
 @pytest.mark.parametrize("dof", [24, 28])
-@pytest.mark.parametrize("corrected", [False, True])
-def test_lossless_completion_needs_pinned_evidence(monkeypatch, dof, corrected):
+def test_lossless_completion_needs_pinned_evidence(monkeypatch, dof):
+    assert_lossless_completion(monkeypatch, dof, corrected=False)
+
+
+def assert_lossless_completion(monkeypatch, dof, *, corrected):
     events, states, checks = completion(monkeypatch, dof, corrected=corrected)
     with pytest.raises(AppError, match="SYS-004"):
         motor.check_retests(events, states)

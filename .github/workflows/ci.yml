@@ -53,6 +53,46 @@ jobs:
           ../.venv/bin/python -m pytest -q
           tests/integration/test_unified.py tests/integration/test_wireless_contract.py
           tests/integration/test_motor_review_completion.py
+      - uses: actions/checkout@v4
+        with:
+          repository: sss836/rp1-monitor-app
+          ref: ca7b6f3de8297ef52980f63088ce0ca31e666453
+          path: .contract-current
+          persist-credentials: false
+      - name: Verify current workstation, historical restore and report submission
+        working-directory: backend
+        env:
+          PYTHONPATH: ../.contract-current/src:../.contract-current/tests
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          (cd ../.contract-current && sha256sum --quiet -c MANIFEST.sha256)
+          ../.venv/bin/python - <<'PYCODE'
+          from pathlib import Path
+          import rp1_monitor
+          assert Path(rp1_monitor.__file__).resolve().is_relative_to(Path("../.contract-current").resolve())
+          assert rp1_monitor.__version__ == "0.4.6+20261230.1"
+          PYCODE
+          ../.venv/bin/python -m pytest -c pyproject.toml -q tests ../fake_feishu/tests \
+            --junitxml="$RUNNER_TEMP/station-contract.xml"
+          ../.venv/bin/python - <<'PYCODE'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          import os
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "station-contract.xml")
+          cases = report.findall(".//testcase")
+          required = {
+              "test_single_sync_recovers_local_board_preserving_newer_work",
+              "test_same_assessment_review_needs_the_linked_original",
+              "test_corrected_motor_completion_needs_pinned_evidence",
+              "test_same_image_keeps_history_and_never_forces_board_or_wifi",
+              "test_reviewed_segment_not_first_truncated_segment",
+              "test_preflight_is_readonly_and_binding",
+              "test_pdf_delivery_dedup_and_audit",
+          }
+          present = {case.get("name").split("[")[0] for case in cases if case.find("skipped") is None}
+          assert not required - present, sorted(required - present)
+          print("Verified current workstation report contracts", len(cases))
+          PYCODE
   web:
     runs-on: ubuntu-latest
     defaults: {run: {working-directory: frontend}}
