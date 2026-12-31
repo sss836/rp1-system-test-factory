@@ -3,7 +3,7 @@
 import json
 
 from app.core.errors import AppError
-from app.services import board_versions, frozen_wireless, motor_receipts
+from app.services import board_versions, first_cycle_wireless, frozen_wireless, motor_receipts
 from app.services import ledger_backup as backup
 from app.services.business_db import digest, many, one, query
 from app.services.report_trace import manifest_checked
@@ -69,7 +69,7 @@ def previous(conn, cid, robot, cutoff, sn, model):
 
     # Pre-unified companion archives have no cycle in the wireless record.
     # Only the explicit same-cycle submission and a verified READY bundle bind them.
-    from app.services import inspection, wireless_protocol
+    from app.services import inspection
 
     for r in many(
         conn,
@@ -90,17 +90,7 @@ def previous(conn, cid, robot, cutoff, sn, model):
         for item in inspection.snapshots(conn, sn, uid=r["archive_id"]):
             if item["state"] != "就绪" or item["applicability"] != "适用":
                 continue
-            for m in item["measurements"]:
-                row = {k: v for k, v in m.items() if k != "stages"}
-                row.update(
-                    sn=sn,
-                    robot_id=robot,
-                    source_kind="ros2",
-                    report_id=item["report_id"],
-                    image=dict(uuid=item["uuid"], version=item["factory"], build=item["build"]),
-                )
-                row["sha256"] = wireless_protocol.digest(row)
-                yield row
+            yield from first_cycle_wireless.rows(item, sn, robot)
 
 
 def collect(
@@ -165,6 +155,18 @@ def collect(
         )
         if "backup_fingerprint" in body and not simulated:
             from app.services import reimage
+
+            facts = first_cycle_wireless.recover(
+                conn,
+                cycle,
+                model,
+                robot,
+                states.get("SYS-001", {}).get("board_batch"),
+                [t for t, _ in docs],
+                body,
+                cutoff,
+                facts,
+            )
 
             error = ("ledger_reimage_required", "请核对镜像升级后的 SYS-001/004 原件")
             change = reimage.enforce(cycle, robot, states, events, documents, cutoff)
