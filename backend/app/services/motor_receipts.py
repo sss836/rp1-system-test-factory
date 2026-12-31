@@ -1086,7 +1086,7 @@ def _motion_review(head, pending, by_id, states):
     )
 
 
-def check_retests(events, states, *, motor_checks=None):
+def check_retests(events, states, *, motor_checks=None, motion_reviews=None):
     """Do not replace a newer non-pass using an older measurement with a later HLC.
     Explicit manual conflict decisions, voids and controlled board batches keep their rules.
     """
@@ -1132,6 +1132,28 @@ def check_retests(events, states, *, motor_checks=None):
                 previous, current = observed(other), observed(head)
                 if previous and previous == current and _motion_review(head, other, by_id, states):
                     continue
+                motion = (motion_reviews or {}).get(k)
+                if (
+                    motion
+                    and motion.get("added_history")
+                    and previous
+                    and previous == current
+                    and other["verdict"] == "待复核"
+                ):
+                    approved = by_id.get(motion["reviewed"])
+                    if (
+                        motion["pending"] == p
+                        and motion["head"] == head["event_id"]
+                        and head["parents"] == [motion["reviewed"]]
+                        and motion["reviewed"] not in voided
+                        and approved
+                        and approved["verdict"] == "通过"
+                        and approved["row_key"] == k
+                        and _motion_review(approved, other, by_id, states)
+                    ):
+                        # Exempt exactly one proven pending ancestor. Its own parents
+                        # are still on the stack, including any independent failure.
+                        continue
                 proof = (motor_checks or {}).get(k, {})
                 if (
                     k in ("SYS-003", "SYS-004")

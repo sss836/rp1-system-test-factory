@@ -111,6 +111,7 @@ def collect(
     sn, cid = cycle["sn"], cycle["cycle_id"]
     docs = []
     documents = []
+    review_sources = []
     error = ("ledger_backup_invalid", "备份原件与台账不一致，请核对来源并同步")
     try:
         for snap in snaps:
@@ -129,6 +130,12 @@ def collect(
                 cached = verified.get((snap["fingerprint"], f["sha256"])) if verified else None
                 if cached is not None:
                     doc, tables = cached
+                    # Only the confirmed snapshot may attest a review. Do not stitch
+                    # together a source, edit and cache from different stations.
+                    if not doc.get("sn_history") and snap["fingerprint"] == body.get(
+                        "backup_fingerprint"
+                    ):
+                        review_sources.append((tables, snap))
                 else:
                     doc = json.loads(backup.content(cid, f))
                     if doc["sn"] != sn or doc["cycle_id"] != cid:
@@ -154,7 +161,7 @@ def collect(
             archived=previous(conn, cid, robot, cutoff, sn, model),
         )
         if "backup_fingerprint" in body and not simulated:
-            from app.services import reimage
+            from app.services import motion_history_review, reimage
 
             facts = first_cycle_wireless.recover(
                 conn,
@@ -172,6 +179,21 @@ def collect(
             change = reimage.enforce(cycle, robot, states, events, documents, cutoff)
             if change:
                 facts["image_upgrade"] = change
+            if len(review_sources) == 1:
+                tables, pinned = review_sources[0]
+                reviews = motion_history_review.verified(
+                    events,
+                    states,
+                    tables,
+                    sn,
+                    cid,
+                    robot,
+                    model,
+                    pinned["recorded_at"],
+                    pinned.get("station"),
+                )
+                if reviews:
+                    facts["motion_reviews"] = reviews
         error = ("ledger_motor_incomplete", "SYS-003/004 电机回执不匹配，请核对同次只读检查原件")
         texts, checks, originals = motor_receipts.inspect_motors(
             sn, cid, model, robot, events, states, rows, docs, cutoff
@@ -196,6 +218,9 @@ def projected(rows, facts):
     for code, value in facts["motor_texts"].items():
         if code in result:
             result[code]["actual_result"] = value
+    for code, proof in facts.get("motion_reviews", {}).items():
+        if code in result:
+            result[code]["actual_result"] = proof["reviewed_result"]
     if "SYS-001" in result:
         root = result["SYS-001"]
         lines = [root.get("notes", "")]

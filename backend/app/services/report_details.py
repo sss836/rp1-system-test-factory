@@ -416,6 +416,15 @@ def on_record(ctx, events, snaps):
 
             raise AppError("trace_basis", "项目与冻结记录不匹配", 409)
 
+    # A legacy summary may contain only an older, interrupted prefix. Read
+    # the same frozen, evidence-backed measurement as the submitted CSV.
+    for key, proof in ctx.get("measurements", {}).get("motion_reviews", {}).items():
+        if key not in rows or states.get(key, {}).get("head") != proof["head"]:
+            from app.core.errors import AppError
+
+            raise AppError("report_facts_invalid", "动作复核与冻结事件不一致", 409)
+        rows[key] = dict(rows[key], actual_result=proof["reviewed_result"])
+
     def raw(k):
         return rows.get(k, {}).get("actual_result", "")
 

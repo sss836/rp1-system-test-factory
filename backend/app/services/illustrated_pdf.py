@@ -785,7 +785,9 @@ class Print:
         data = [("项目", "片段", "运动样本", "健康样本", "异常记录")]
         for code, (counts, errors) in self.ctx["motion_evidence"].items():
             for i, (move, health) in enumerate(counts):
-                data.append((code, str(i + 1), move, health, errors[i] if i < len(errors) else "—"))
+                reviews = self.ctx.get("measurements", {}).get("motion_reviews", {})
+                label = "本次复核" if code in reviews else str(i + 1)
+                data.append((code, label, move, health, errors[i] if i < len(errors) else "—"))
         if len(data) > 1:
             self.table(y + 38, [0, 138, 201, 306, 417], data[:9], 18)
         self.t(

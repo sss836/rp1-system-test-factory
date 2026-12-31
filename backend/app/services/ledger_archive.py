@@ -457,7 +457,12 @@ def prepare(conn, cycle, body, model, states, events, station, *, preview):
         simulated=simulated,
         verified=cache,
     )
-    motor_receipts.check_retests(events, states, motor_checks=facts["motor_checks"])
+    motor_receipts.check_retests(
+        events,
+        states,
+        motor_checks=facts["motor_checks"],
+        motion_reviews=facts.get("motion_reviews"),
+    )
     motor_receipts.enforce(facts["motor_checks"], visible)
     raw, trace = export(
         sn,
